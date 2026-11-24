@@ -1,8 +1,23 @@
-import React, { useState } from "react";
-import { SafeAreaView, Text, View, TextInput, TouchableOpacity, StyleSheet, Image, ActivityIndicator, Alert, Dimensions } from "react-native";
+import React, { useState, useEffect } from "react";
+import {
+    SafeAreaView,
+    Text,
+    View,
+    TextInput,
+    TouchableOpacity,
+    StyleSheet,
+    Image,
+    ActivityIndicator,
+    Alert,
+    Dimensions,
+    Modal,
+    Pressable,
+    ScrollView
+} from "react-native";
 import { Checkbox } from "react-native-paper";
 import Icon from 'react-native-vector-icons/MaterialIcons';
-import { BASE_URL } from "../services/api";
+import { BASE_URL, setSessionUser } from "../services/api";
+import { saveRememberedCredentials, getRememberedCredentials } from "../utils/storage";
 
 const { width, height } = Dimensions.get('window');
 
@@ -14,11 +29,34 @@ const Login = ({ navigation }) => {
 
     const [email, setEmail] = useState('');
     const [password, setPassword] = useState('');
+    const [showPassword, setShowPassword] = useState(false);
     const [rememberMe, setRememberMe] = useState(false);
     const [selectedRole, setSelectedRole] = useState('Student');
     const [loading, setLoading] = useState(false);
 
+    // Forgot Password Modal States
+    const [forgotModalVisible, setForgotModalVisible] = useState(false);
+    const [forgotEmail, setForgotEmail] = useState('');
+    const [forgotRole, setForgotRole] = useState('Student');
+    const [forgotNewPassword, setForgotNewPassword] = useState('');
+    const [forgotShowPassword, setForgotShowPassword] = useState(false);
+    const [forgotLoading, setForgotLoading] = useState(false);
+
     const roles = ['Teacher', 'Student', 'Admin'];
+
+    // Load remembered credentials on mount
+    useEffect(() => {
+        try {
+            const creds = getRememberedCredentials();
+            if (creds && creds.rememberMe) {
+                setEmail(creds.email || '');
+                setSelectedRole(creds.role || 'Student');
+                setRememberMe(true);
+            }
+        } catch (e) {
+            console.log('[Login] Credential load error:', e);
+        }
+    }, []);
 
     const handleLogin = async () => {
         if (!email || !password) {
@@ -36,21 +74,18 @@ const Login = ({ navigation }) => {
                     "Accept": "application/json"
                 },
                 body: JSON.stringify({
-                    Email: email,    // Matches your LoginDTO property name
-                    Password: password,
+                    Email: email.trim(),
+                    Password: password.trim(),
                     Role: selectedRole,
                 }),
             });
 
-            // Get the response text first to check if it's empty or invalid
             const responseText = await response.text();
             let data;
 
             try {
                 data = JSON.parse(responseText);
             } catch (e) {
-                // If the server returns a plain string like "EMAIL NOT FOUND" 
-                // instead of {"message": "..."}, we handle it here.
                 data = { message: responseText };
             }
 
@@ -59,6 +94,12 @@ const Login = ({ navigation }) => {
             } else if (response.status === 401) {
                 Alert.alert("Wrong Password", "Please check your password.");
             } else if (data.message === "Login successful") {
+                // Save or clear remembered credentials
+                saveRememberedCredentials(email.trim(), selectedRole, rememberMe);
+
+                // Save user in global session memory
+                setSessionUser(data.user);
+
                 // Navigate based on role
                 const role = selectedRole.toLowerCase();
                 if (role === "student") {
@@ -69,20 +110,56 @@ const Login = ({ navigation }) => {
                     navigation.navigate("AdminScreen1", { user: data.user });
                 }
             } else {
-                // Check for all possible error fields from ASP.NET Web API
                 const errorMsg = data.message || data.Message || data.ExceptionMessage || "Unexpected response";
                 const detailedInfo = data.StackTrace ? `\n\nDetails: ${data.ExceptionMessage}` : "";
                 Alert.alert("Server Message", errorMsg + detailedInfo);
             }
         } catch (error) {
-            // This will now show the SPECIFIC reason (e.g., "Network request failed")
             Alert.alert("Connection Error",
                 "Technical details: " + error.message +
-                "\n\n1. Ensure PC and Phone are on 192.168.31.x" +
-                "\n2. Check AndroidManifest for usesCleartextTraffic"
+                "\n\n1. Ensure PC and Phone are on same network" +
+                "\n2. Check API is running at " + BASE_URL
             );
         } finally {
             setLoading(false);
+        }
+    };
+
+    const handleResetPassword = async () => {
+        if (!forgotEmail.trim() || !forgotNewPassword.trim()) {
+            Alert.alert("Validation Error", "Please enter both Email and New Password.");
+            return;
+        }
+
+        try {
+            setForgotLoading(true);
+            const res = await fetch(`${BASE_URL}/api/auth/forgot-password`, {
+                method: "POST",
+                headers: {
+                    "Content-Type": "application/json",
+                    "Accept": "application/json"
+                },
+                body: JSON.stringify({
+                    Email: forgotEmail.trim(),
+                    Role: forgotRole,
+                    NewPassword: forgotNewPassword.trim()
+                })
+            });
+
+            const resData = await res.json();
+            if (res.ok) {
+                Alert.alert("Success", resData.message || "Password updated successfully!");
+                setEmail(forgotEmail.trim());
+                setPassword(forgotNewPassword.trim());
+                setSelectedRole(forgotRole);
+                setForgotModalVisible(false);
+            } else {
+                Alert.alert("Error", resData.message || "Failed to reset password.");
+            }
+        } catch (err) {
+            Alert.alert("Error", "Could not reach server: " + err.message);
+        } finally {
+            setForgotLoading(false);
         }
     };
 
@@ -150,7 +227,7 @@ const Login = ({ navigation }) => {
                         </View>
                     </View>
 
-                    {/* Password Input */}
+                    {/* Password Input with Show/Hide Toggle */}
                     <View style={styles.inputContainer}>
                         <Text style={styles.labelText}>Password</Text>
                         <View style={styles.inputWrapper}>
@@ -161,8 +238,19 @@ const Login = ({ navigation }) => {
                                 onChangeText={setPassword}
                                 placeholder="Enter your password"
                                 placeholderTextColor="#999"
-                                secureTextEntry
+                                secureTextEntry={!showPassword}
                             />
+                            <TouchableOpacity
+                                onPress={() => setShowPassword(!showPassword)}
+                                style={styles.eyeBtn}
+                                activeOpacity={0.7}
+                            >
+                                <Icon
+                                    name={showPassword ? "visibility" : "visibility-off"}
+                                    size={moderateScale(22)}
+                                    color="#828282"
+                                />
+                            </TouchableOpacity>
                         </View>
                     </View>
 
@@ -189,11 +277,112 @@ const Login = ({ navigation }) => {
                     </TouchableOpacity>
 
                     {/* Forgot Password Link */}
-                    <TouchableOpacity>
+                    <TouchableOpacity
+                        onPress={() => {
+                            setForgotEmail(email);
+                            setForgotRole(selectedRole);
+                            setForgotNewPassword('');
+                            setForgotModalVisible(true);
+                        }}
+                        activeOpacity={0.7}
+                    >
                         <Text style={styles.forgotPasswordText}>Forgot Password?</Text>
                     </TouchableOpacity>
                 </View>
             </View>
+
+            {/* ── Forgot Password Modal ── */}
+            <Modal
+                visible={forgotModalVisible}
+                transparent={true}
+                animationType="fade"
+                onRequestClose={() => setForgotModalVisible(false)}
+            >
+                <Pressable
+                    style={styles.modalOverlay}
+                    onPress={() => setForgotModalVisible(false)}
+                >
+                    <Pressable style={styles.modalCard} onPress={(e) => e.stopPropagation()}>
+                        <View style={styles.modalHeader}>
+                            <Text style={styles.modalTitle}>Reset Password</Text>
+                            <TouchableOpacity onPress={() => setForgotModalVisible(false)}>
+                                <Icon name="close" size={24} color="#666" />
+                            </TouchableOpacity>
+                        </View>
+
+                        <ScrollView showsVerticalScrollIndicator={false}>
+                            {/* Role Select in Modal */}
+                            <Text style={[styles.labelText, { marginTop: 10 }]}>Role</Text>
+                            <View style={styles.radioGroup}>
+                                {roles.map((r) => (
+                                    <TouchableOpacity
+                                        key={r}
+                                        style={styles.radioOption}
+                                        onPress={() => setForgotRole(r)}
+                                        activeOpacity={0.7}
+                                    >
+                                        <View style={styles.radioCircle}>
+                                            {forgotRole === r && <View style={styles.radioInner} />}
+                                        </View>
+                                        <Text style={styles.radioLabel}>{r}</Text>
+                                    </TouchableOpacity>
+                                ))}
+                            </View>
+
+                            {/* Email Address */}
+                            <Text style={[styles.labelText, { marginTop: 15 }]}>Registered Email</Text>
+                            <View style={styles.inputWrapper}>
+                                <Icon name="email" size={20} color="#828282" style={styles.inputIcon} />
+                                <TextInput
+                                    style={styles.inputWithIcon}
+                                    value={forgotEmail}
+                                    onChangeText={setForgotEmail}
+                                    placeholder="e.g. user@biit.edu.pk"
+                                    placeholderTextColor="#999"
+                                    keyboardType="email-address"
+                                    autoCapitalize="none"
+                                />
+                            </View>
+
+                            {/* New Password */}
+                            <Text style={[styles.labelText, { marginTop: 15 }]}>New Password</Text>
+                            <View style={styles.inputWrapper}>
+                                <Icon name="lock" size={20} color="#828282" style={styles.inputIcon} />
+                                <TextInput
+                                    style={styles.inputWithIcon}
+                                    value={forgotNewPassword}
+                                    onChangeText={setForgotNewPassword}
+                                    placeholder="Enter new password"
+                                    placeholderTextColor="#999"
+                                    secureTextEntry={!forgotShowPassword}
+                                />
+                                <TouchableOpacity
+                                    onPress={() => setForgotShowPassword(!forgotShowPassword)}
+                                    style={styles.eyeBtn}
+                                >
+                                    <Icon
+                                        name={forgotShowPassword ? "visibility" : "visibility-off"}
+                                        size={22}
+                                        color="#828282"
+                                    />
+                                </TouchableOpacity>
+                            </View>
+
+                            {/* Submit Button */}
+                            <TouchableOpacity
+                                style={[styles.signInButton, { marginTop: 22 }, forgotLoading && { opacity: 0.7 }]}
+                                onPress={handleResetPassword}
+                                disabled={forgotLoading}
+                            >
+                                {forgotLoading
+                                    ? <ActivityIndicator color="#fff" />
+                                    : <Text style={styles.signInButtonText}>Confirm Reset</Text>
+                                }
+                            </TouchableOpacity>
+                        </ScrollView>
+                    </Pressable>
+                </Pressable>
+            </Modal>
         </SafeAreaView>
     );
 
@@ -333,6 +522,10 @@ const styles = StyleSheet.create({
     inputIcon: {
         paddingLeft: moderateScale(12),
     },
+    eyeBtn: {
+        paddingHorizontal: moderateScale(12),
+        paddingVertical: verticalScale(8),
+    },
     inputWithIcon: {
         flex: 1,
         paddingHorizontal: moderateScale(12),
@@ -371,6 +564,38 @@ const styles = StyleSheet.create({
         fontSize: moderateScale(13),
         fontFamily: 'TimesNewRoman',
         textDecorationLine: 'none',
+    },
+
+    // Modal Styles
+    modalOverlay: {
+        flex: 1,
+        backgroundColor: 'rgba(0,0,0,0.5)',
+        justifyContent: 'center',
+        alignItems: 'center',
+        padding: 20,
+    },
+    modalCard: {
+        width: '100%',
+        backgroundColor: '#fff',
+        borderRadius: 16,
+        padding: 20,
+        maxHeight: '85%',
+        elevation: 8,
+    },
+    modalHeader: {
+        flexDirection: 'row',
+        justifyContent: 'space-between',
+        alignItems: 'center',
+        marginBottom: 10,
+        borderBottomWidth: 1,
+        borderBottomColor: '#eee',
+        paddingBottom: 10,
+    },
+    modalTitle: {
+        fontSize: 18,
+        fontWeight: 'bold',
+        color: '#176734',
+        fontFamily: 'TimesNewRoman',
     },
 });
 

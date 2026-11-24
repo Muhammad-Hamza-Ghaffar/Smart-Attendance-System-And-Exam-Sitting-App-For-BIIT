@@ -45,10 +45,16 @@ const StudentScreen2 = ({ route, navigation }) => {
       const grouped = {
         Monday: [], Tuesday: [], Wednesday: [], Thursday: [], Friday: [], Saturday: [], Sunday: []
       };
-      data.forEach(item => {
-         if (grouped[item.Day]) {
-             grouped[item.Day].push(item);
+      const { sortTimetableByTime } = require('../services/api');
+      (Array.isArray(data) ? data : []).forEach(item => {
+         const dayKey = (item.Day || '').trim();
+         const matchDay = Object.keys(grouped).find(k => k.toLowerCase() === dayKey.toLowerCase());
+         if (matchDay) {
+             grouped[matchDay].push(item);
          }
+      });
+      Object.keys(grouped).forEach(d => {
+         grouped[d] = sortTimetableByTime(grouped[d]);
       });
       setTimetable(grouped);
 
@@ -71,6 +77,7 @@ const StudentScreen2 = ({ route, navigation }) => {
     { title: "Today's Timetable", icon: "calendar-month-outline", type: "MaterialCommunityIcons", screen: 'StudentScreen1' },
     { title: "Week Timetable", icon: "calendar-outline", type: "Ionicons", screen: 'StudentScreen2' },
     { title: "Attendance", icon: "checklist", type: "MaterialIcons", screen: 'StudentScreen3_Attendance' },
+    { title: "Datesheet", icon: "school-outline", type: "Ionicons", screen: 'StudentScreen_Datesheet' },
   ];
 
   const handleMenuNavigate = (screen) => {
@@ -80,8 +87,9 @@ const StudentScreen2 = ({ route, navigation }) => {
   };
 
   const renderIcon = (item) => {
+    const isActive = item.screen === 'StudentScreen2';
     const size = 24;
-    const color = "#fff";
+    const color = isActive ? "#0e7245" : "#fff";
     switch (item.type) {
       case "MaterialCommunityIcons": return <MaterialCommunityIcons name={item.icon} size={size} color={color} style={{ marginRight: 15 }} />;
       case "MaterialIcons": return <MaterialIcons name={item.icon} size={size} color={color} style={{ marginRight: 15 }} />;
@@ -140,14 +148,17 @@ const StudentScreen2 = ({ route, navigation }) => {
 
               {activePanel === "menu" && (
                 <View style={styles.dropdown}>
-                  {menuItems.map((item, index) => (
-                    <TouchableOpacity key={index} style={styles.menuItem} onPress={() => handleMenuNavigate(item.screen)}>
-                      <View style={styles.menuRow}>
-                        {renderIcon(item)}
-                        <Text style={styles.menuText}>{item.title}</Text>
-                      </View>
-                    </TouchableOpacity>
-                  ))}
+                  {menuItems.map((item, index) => {
+                    const isActive = item.screen === 'StudentScreen2';
+                    return (
+                      <TouchableOpacity key={index} style={[styles.menuItem, isActive && styles.activeMenuItemPill]} onPress={() => handleMenuNavigate(item.screen)}>
+                        <View style={styles.menuRow}>
+                          {renderIcon(item)}
+                          <Text style={[styles.menuText, isActive && styles.activeMenuText]}>{item.title}</Text>
+                        </View>
+                      </TouchableOpacity>
+                    );
+                  })}
                 </View>
               )}
 
@@ -227,18 +238,51 @@ const StudentScreen2 = ({ route, navigation }) => {
                                 <View style={styles.dayHeader}>
                                     <Text style={styles.dayHeaderText}>{day}</Text>
                                 </View>
-                                {timetable[day].map((item, index) => (
-                                    <View key={index} style={styles.timetablecard}>
-                                        <Text style={styles.subjectText}>{item.Subject}</Text>
-                                        <Text style={styles.teacherText}>{item.TeacherName}</Text>
-                                        <View style={styles.infoRow}>
-                                            <Feather name="clock" color="#176734" size={16} />
-                                            <Text style={styles.infoText}>{item.Time}</Text>
-                                            <Ionicons name="location-outline" size={18} color="#dc2626" style={{ marginLeft: 10 }} />
-                                            <Text style={styles.infoText}>{item.Room}</Text>
+                                {timetable[day].map((item, index) => {
+                                    const isCombine = item.IsCombineTeachers || (item.TeacherName && (item.TeacherName.includes('&') || item.TeacherName.includes(',')));
+                                    const isLab = item.Room?.toLowerCase().includes('lab');
+
+                                    return (
+                                        <View key={index} style={[styles.timetablecard, isCombine && styles.timetablecardCombine]}>
+                                            <View style={styles.cardTopRow}>
+                                                <Text style={[styles.subjectText, { flex: 1, marginRight: 8 }]} numberOfLines={2}>{item.Subject}</Text>
+                                                {isCombine ? (
+                                                    <View style={styles.combineBadge}>
+                                                        <Ionicons name="people" size={11} color="#047857" style={{ marginRight: 3 }} />
+                                                        <Text style={styles.combineBadgeText}>Combine</Text>
+                                                    </View>
+                                                ) : (
+                                                    <View style={styles.singleBadge}>
+                                                        <Ionicons name="person" size={10} color="#6b7280" style={{ marginRight: 2 }} />
+                                                        <Text style={styles.singleBadgeText}>Solo</Text>
+                                                    </View>
+                                                )}
+                                            </View>
+
+                                            <View style={styles.teacherRow}>
+                                                <Ionicons 
+                                                    name={isCombine ? "people-outline" : "person-outline"} 
+                                                    size={14} 
+                                                    color={isCombine ? "#047857" : "#4b5563"} 
+                                                    style={{ marginRight: 5 }} 
+                                                />
+                                                <Text style={[styles.teacherText, isCombine && styles.teacherTextCombine]} numberOfLines={2}>
+                                                    {item.TeacherName}
+                                                </Text>
+                                            </View>
+
+                                            <View style={styles.infoRow}>
+                                                <Feather name="clock" color="#176734" size={14} />
+                                                <Text style={styles.infoText}>{item.Time}</Text>
+                                                <Ionicons name="location-outline" size={15} color="#dc2626" style={{ marginLeft: 10 }} />
+                                                <Text style={styles.infoText}>{item.Room}</Text>
+                                                <View style={[styles.typeBadge, isLab ? styles.typeBadgeLab : styles.typeBadgeLec]}>
+                                                    <Text style={[styles.typeBadgeText, isLab && { color: '#0369a1' }]}>{isLab ? 'Lab' : 'Lec'}</Text>
+                                                </View>
+                                            </View>
                                         </View>
-                                    </View>
-                                ))}
+                                    );
+                                })}
                             </View>
                         )
                     ))
@@ -272,8 +316,10 @@ const styles = StyleSheet.create({
   line: { width: 20, height: 2, backgroundColor: '#fff', marginVertical: 2 },
   dropdown: { backgroundColor: '#2a8c4a', borderRadius: 10, marginTop: 10, padding: 5 },
   menuItem: { padding: 12 },
+  activeMenuItemPill: { backgroundColor: '#ffffff', borderRadius: 8, paddingVertical: 10, marginVertical: 2 },
   menuRow: { flexDirection: 'row', alignItems: 'center' },
   menuText: { color: '#fff', fontSize: 16 },
+  activeMenuText: { color: '#0e7245', fontWeight: 'bold' },
 
   notifDropdown: { position: 'absolute', top: 55, right: 10, width: '95%', backgroundColor: '#0e7245', borderRadius: 15, zIndex: 1000, elevation: 10, overflow: 'hidden' },
   notifHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', padding: 15, backgroundColor: '#0e7245' },
@@ -299,8 +345,73 @@ const styles = StyleSheet.create({
   dayHeaderText: { color: '#fff', fontWeight: 'bold', fontSize: 16 },
   
   timetablecard: { backgroundColor: "#f9fafb", padding: 15, borderBottomWidth: 1, borderBottomColor: '#eee' },
-  subjectText: { fontSize: 17, fontWeight: 'bold', color: '#111' },
-  teacherText: { fontSize: 14, color: '#666', marginBottom: 5 },
+  timetablecardCombine: {
+    backgroundColor: '#f0fdf4',
+    borderLeftWidth: 3.5,
+    borderLeftColor: '#059669',
+  },
+  cardTopRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'flex-start',
+    marginBottom: 4,
+  },
+  teacherRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginBottom: 8,
+  },
+  teacherTextCombine: {
+    color: '#047857',
+    fontWeight: '700',
+  },
+  combineBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#d1fae5',
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 6,
+    borderWidth: 1,
+    borderColor: '#a7f3d0',
+  },
+  combineBadgeText: {
+    fontSize: 10,
+    color: '#047857',
+    fontWeight: 'bold',
+  },
+  singleBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#f3f4f6',
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 6,
+  },
+  singleBadgeText: {
+    fontSize: 10,
+    color: '#6b7280',
+    fontWeight: '600',
+  },
+  typeBadge: {
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 4,
+    marginLeft: 'auto',
+  },
+  typeBadgeLab: {
+    backgroundColor: '#e0f2fe',
+  },
+  typeBadgeLec: {
+    backgroundColor: '#f3f4f6',
+  },
+  typeBadgeText: {
+    fontSize: 10,
+    fontWeight: 'bold',
+    color: '#4b5563',
+  },
+  subjectText: { fontSize: 16, fontWeight: 'bold', color: '#111' },
+  teacherText: { fontSize: 13, color: '#4b5563', flex: 1 },
   infoRow: { flexDirection: 'row', alignItems: 'center', gap: 5 },
   infoText: { fontSize: 13, color: '#333' }
 });

@@ -1,4 +1,5 @@
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
+import { fetchApi } from '../services/api';
 import {
   SafeAreaView,
   Text,
@@ -16,10 +17,10 @@ import MaterialCommunityIcons from "react-native-vector-icons/MaterialCommunityI
 // Color constants
 // ─────────────────────────────────────────
 const GREEN_DARK = "#176734";
-const GREEN_MID  = "#0e7245";
+const GREEN_MID = "#0e7245";
 const GREEN_CARD = "#1c7a3e";
-const WHITE      = "#ffffff";
-const GRAY_TEXT  = "#6b7280";
+const WHITE = "#ffffff";
+const GRAY_TEXT = "#6b7280";
 const BLACK_TEXT = "#111827";
 
 // ─────────────────────────────────────────
@@ -27,28 +28,31 @@ const BLACK_TEXT = "#111827";
 // ─────────────────────────────────────────
 const ATTENDANCE_OVERVIEW = [
   { id: "1", name: "Ahmed Hassan", roll: "FA21-BSCS-001", percent: 85 },
-  { id: "2", name: "Fatima Khan",  roll: "FA21-BSCS-002", percent: 92 },
-  { id: "3", name: "Ali Raza",     roll: "FA21-BSCS-003", percent: 78 },
-  { id: "4", name: "Sara Ahmed",   roll: "FA21-BSCS-004", percent: 88 },
+  { id: "2", name: "Fatima Khan", roll: "FA21-BSCS-002", percent: 92 },
+  { id: "3", name: "Ali Raza", roll: "FA21-BSCS-003", percent: 78 },
+  { id: "4", name: "Sara Ahmed", roll: "FA21-BSCS-004", percent: 88 },
 ];
 
 // ─────────────────────────────────────────
 // Sample dropdown data
 // ─────────────────────────────────────────
-const SESSIONS  = ["Fall 2024", "Spring 2025", "Fall 2025"];
+const DEFAULT_SESSIONS = ["Fall 2024", "Spring 2025", "Fall 2025", "Spring 2026"];
 const SEMESTERS = ["Semester 1", "Semester 2", "Semester 3", "Semester 4",
-                   "Semester 5", "Semester 6", "Semester 7", "Semester 8"];
-const SECTIONS  = ["BSCS-5A", "BSCS-5B", "BSCS-3A", "BSCS-3B"];
-const COURSES   = ["Data Structures", "Web Engineering", "Machine Learning",
-                   "Database Systems", "Operating Systems"];
+  "Semester 5", "Semester 6", "Semester 7", "Semester 8"];
+const SECTIONS = ["BSCS-5A", "BSCS-5B", "BSCS-3A", "BSCS-3B"];
+const COURSES = ["Data Structures", "Web Engineering", "Machine Learning",
+  "Database Systems", "Operating Systems"];
 
+// ─────────────────────────────────────────
 // ─────────────────────────────────────────
 // Menu items
 // ─────────────────────────────────────────
 const MENU_ITEMS = [
-  { title: "Import Data",     icon: "upload"                 },
-  { title: "View Timetable",  icon: "calendar-blank-outline" },
-  { title: "View Attendance", icon: "chart-bar"              },
+  { title: "Import Data", icon: "upload", screen: "AdminScreen1" },
+  { title: "View Timetable", icon: "calendar-blank-outline", screen: "AdminScreen2_ViewTimetable" },
+  { title: "View Attendance", icon: "chart-bar", screen: "AdminScreen3_ViewAttendance" },
+  { title: "Delete Data", icon: "delete-outline", screen: "AdminScreen4_DeleteData", color: "#f9f5f5ff" },
+  { title: "Logout", icon: "logout", screen: "Login", color: "#fdfafaff" },
 ];
 
 // ─────────────────────────────────────────
@@ -117,14 +121,44 @@ const DropdownPicker = ({ label, placeholder, options, value, onChange, disabled
 // ─────────────────────────────────────────
 // Main Screen
 // ─────────────────────────────────────────
-const AdminScreen3_ViewAttendance = () => {
+const AdminScreen3_ViewAttendance = ({ navigation }) => {
   const [menuOpen, setMenuOpen] = useState(false);
+  const [sessionsList, setSessionsList] = useState(DEFAULT_SESSIONS);
+  const [coursesList, setCoursesList] = useState(COURSES);
 
   // Dropdown selections
-  const [selectedSession,  setSelectedSession]  = useState(null);
+  const [selectedSession, setSelectedSession] = useState(null);
   const [selectedSemester, setSelectedSemester] = useState(null);
-  const [selectedSection,  setSelectedSection]  = useState(null);
-  const [selectedCourse,   setSelectedCourse]   = useState(null);
+  const [selectedSection, setSelectedSection] = useState(null);
+  const [selectedCourse, setSelectedCourse] = useState(null);
+
+  useEffect(() => {
+    fetchSessions();
+    fetchCourses();
+  }, []);
+
+  const fetchSessions = async () => {
+    try {
+      const res = await fetchApi('/api/sessions');
+      if (Array.isArray(res) && res.length > 0) {
+        setSessionsList(res.map(s => s.SessionName || s.session_name));
+      }
+    } catch (err) {
+      console.log("Error fetching sessions:", err);
+    }
+  };
+
+  const fetchCourses = async () => {
+    try {
+      const res = await fetchApi('/api/courses');
+      if (Array.isArray(res) && res.length > 0) {
+        const names = res.map(c => c.course_name).filter(Boolean);
+        if (names.length > 0) setCoursesList(names);
+      }
+    } catch (err) {
+      console.log("Error fetching courses:", err);
+    }
+  };
 
   // Section is only enabled after a semester is chosen
   const sectionEnabled = selectedSemester !== null;
@@ -139,7 +173,7 @@ const AdminScreen3_ViewAttendance = () => {
           <View style={styles.headerContainer}>
             <View style={styles.logoWrapper}>
               <Image
-                source={require("../assets/images/logo_biit.jpg")}
+                source={require("../assets/images/logo_biit.png")}
                 style={styles.logo}
               />
               <View style={styles.textContainer}>
@@ -148,6 +182,14 @@ const AdminScreen3_ViewAttendance = () => {
                 </Text>
                 <Text style={styles.attendancePortal}>Attendance Portal</Text>
               </View>
+
+              {/* Bell Icon */}
+              <TouchableOpacity
+                style={{ padding: 8, backgroundColor: "rgba(255,255,255,0.2)", borderRadius: 20 }}
+                onPress={() => navigation.navigate("AdminScreen4_DeleteData")}
+              >
+                <MCIcon name="bell-outline" size={24} color={WHITE} />
+              </TouchableOpacity>
             </View>
           </View>
 
@@ -174,10 +216,17 @@ const AdminScreen3_ViewAttendance = () => {
                         styles.menuItem,
                         pressed && styles.menuItemPressed,
                       ]}
-                      onPress={() => setMenuOpen(false)}
+                      onPress={() => {
+                        setMenuOpen(false);
+                        if (item.title === "Logout") {
+                          navigation.reset({ index: 0, routes: [{ name: "Login" }] });
+                        } else if (item.screen) {
+                          navigation.navigate(item.screen);
+                        }
+                      }}
                     >
-                      <MCIcon name={item.icon} size={20} color={WHITE} style={{ marginRight: 12 }} />
-                      <Text style={styles.menuItemText}>{item.title}</Text>
+                      <MCIcon name={item.icon} size={20} color={item.color || WHITE} style={{ marginRight: 12 }} />
+                      <Text style={[styles.menuItemText, item.color && { color: item.color }]}>{item.title}</Text>
                     </Pressable>
                   ))}
                 </View>
@@ -194,7 +243,7 @@ const AdminScreen3_ViewAttendance = () => {
               <DropdownPicker
                 label="Select Session"
                 placeholder="Choose a session"
-                options={SESSIONS}
+                options={sessionsList}
                 value={selectedSession}
                 onChange={setSelectedSession}
               />
@@ -222,7 +271,7 @@ const AdminScreen3_ViewAttendance = () => {
               <DropdownPicker
                 label="Select Course"
                 placeholder="Choose a course"
-                options={COURSES}
+                options={coursesList}
                 value={selectedCourse}
                 onChange={setSelectedCourse}
               />
@@ -302,10 +351,10 @@ const styles = StyleSheet.create({
     paddingLeft: 25,
   },
   logo: {
-    width: 60,
-    height: 60,
-    borderRadius: 30,
-    backgroundColor: WHITE,
+    width: 56,
+    height: 56,
+    borderRadius: 28,
+    overflow: "hidden",
     marginRight: 8,
   },
   textContainer: { flex: 1 },

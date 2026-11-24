@@ -16,28 +16,31 @@ import MaterialCommunityIcons from "react-native-vector-icons/MaterialCommunityI
 // Color constants
 // ─────────────────────────────────────────
 const GREEN_DARK = "#176734";
-const GREEN_MID  = "#0e7245";
+const GREEN_MID = "#0e7245";
 const GREEN_CARD = "#1c7a3e";
-const WHITE      = "#ffffff";
-const GRAY_TEXT  = "#6b7280";
+const WHITE = "#ffffff";
+const GRAY_TEXT = "#6b7280";
 const BLACK_TEXT = "#111827";
 
 // ─────────────────────────────────────────
 // Sample data for dropdowns
 // ─────────────────────────────────────────
-const TEACHERS  = ["Dr. Muhammad Asif", "Dr. Sara Khan", "Mr. Ali Raza", "Ms. Hina Tariq"];
-const SESSIONS  = ["Fall 2024", "Spring 2025", "Fall 2025"];
+const TEACHERS = ["Dr. Muhammad Asif", "Dr. Sara Khan", "Mr. Ali Raza", "Ms. Hina Tariq"];
+const SESSIONS = ["Fall 2024", "Spring 2025", "Fall 2025"];
 const SEMESTERS = ["Semester 1", "Semester 2", "Semester 3", "Semester 4",
-                   "Semester 5", "Semester 6", "Semester 7", "Semester 8"];
-const SECTIONS  = ["BSCS-5A", "BSCS-5B", "BSCS-3A", "BSCS-3B"];
+  "Semester 5", "Semester 6", "Semester 7", "Semester 8"];
+const SECTIONS = ["BSCS-5A", "BSCS-5B", "BSCS-3A", "BSCS-3B"];
 
+// ─────────────────────────────────────────
 // ─────────────────────────────────────────
 // Menu dropdown items
 // ─────────────────────────────────────────
 const MENU_ITEMS = [
-  { title: "Import Data",      icon: "upload"                },
-  { title: "View Timetable",   icon: "calendar-blank-outline"},
-  { title: "View Attendance",  icon: "chart-bar"             },
+  { title: "Import Data", icon: "upload", screen: "AdminScreen1" },
+  { title: "View Timetable", icon: "calendar-blank-outline", screen: "AdminScreen2_ViewTimetable" },
+  { title: "View Attendance", icon: "chart-bar", screen: "AdminScreen3_ViewAttendance" },
+  { title: "Delete Data", icon: "delete-outline", screen: "AdminScreen4_DeleteData", color: "#fcfbfbff" },
+  { title: "Logout", icon: "logout", screen: "Login", color: "#fbf7f7ff" },
 ];
 
 // ─────────────────────────────────────────
@@ -107,19 +110,19 @@ const DropdownPicker = ({ label, placeholder, options, value, onChange, disabled
 // ─────────────────────────────────────────
 // Main Screen
 // ─────────────────────────────────────────
-const AdminScreen2_ViewTimetable = () => {
-  const [menuOpen, setMenuOpen]       = useState(false);
+const AdminScreen2_ViewTimetable = ({ navigation }) => {
+  const [menuOpen, setMenuOpen] = useState(false);
 
   // "teacher" or "section" tab
-  const [activeTab, setActiveTab]     = useState("teacher");
+  const [activeTab, setActiveTab] = useState("teacher");
 
   // Teacher tab state
   const [selectedTeacher, setSelectedTeacher] = useState(null);
 
   // Section tab state
-  const [selectedSession,  setSelectedSession]  = useState(null);
+  const [selectedSession, setSelectedSession] = useState(null);
   const [selectedSemester, setSelectedSemester] = useState(null);
-  const [selectedSection,  setSelectedSection]  = useState(null);
+  const [selectedSection, setSelectedSection] = useState(null);
 
   // Section dropdown is only enabled after a semester is chosen
   const sectionEnabled = selectedSemester !== null;
@@ -134,7 +137,7 @@ const AdminScreen2_ViewTimetable = () => {
           <View style={styles.headerContainer}>
             <View style={styles.logoWrapper}>
               <Image
-                source={require("../assets/images/logo_biit.jpg")}
+                source={require("../assets/images/logo_biit.png")}
                 style={styles.logo}
               />
               <View style={styles.textContainer}>
@@ -143,6 +146,14 @@ const AdminScreen2_ViewTimetable = () => {
                 </Text>
                 <Text style={styles.attendancePortal}>Attendance Portal</Text>
               </View>
+
+              {/* Bell Icon */}
+              <TouchableOpacity
+                style={{ padding: 8, backgroundColor: "rgba(255,255,255,0.2)", borderRadius: 20 }}
+                onPress={() => navigation.navigate("AdminScreen4_DeleteData")}
+              >
+                <MCIcon name="bell-outline" size={24} color={WHITE} />
+              </TouchableOpacity>
             </View>
           </View>
 
@@ -169,10 +180,17 @@ const AdminScreen2_ViewTimetable = () => {
                         styles.menuItem,
                         pressed && styles.menuItemPressed,
                       ]}
-                      onPress={() => setMenuOpen(false)}
+                      onPress={() => {
+                        setMenuOpen(false);
+                        if (item.title === "Logout") {
+                          navigation.reset({ index: 0, routes: [{ name: "Login" }] });
+                        } else if (item.screen) {
+                          navigation.navigate(item.screen);
+                        }
+                      }}
                     >
-                      <MCIcon name={item.icon} size={20} color={WHITE} style={{ marginRight: 12 }} />
-                      <Text style={styles.menuItemText}>{item.title}</Text>
+                      <MCIcon name={item.icon} size={20} color={item.color || WHITE} style={{ marginRight: 12 }} />
+                      <Text style={[styles.menuItemText, item.color && { color: item.color }]}>{item.title}</Text>
                     </Pressable>
                   ))}
                 </View>
@@ -216,7 +234,7 @@ const AdminScreen2_ViewTimetable = () => {
                     options={TEACHERS}
                     value={selectedTeacher}
                     onChange={setSelectedTeacher}
-                   
+
                   />
                 </>
               )}
@@ -304,7 +322,7 @@ const styles = StyleSheet.create({
     width: 60,
     height: 60,
     borderRadius: 30,
-    backgroundColor: WHITE,
+    overflow: "hidden",
     marginRight: 8,
   },
   textContainer: { flex: 1 },

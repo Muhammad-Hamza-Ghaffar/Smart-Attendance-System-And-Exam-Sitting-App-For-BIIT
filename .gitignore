@@ -73,3 +73,12 @@ yarn-error.log
 !.yarn/releases
 !.yarn/sdks
 !.yarn/versions
+
+# Temporary scripts & artifacts
+obj/
+bin/
+*.py
+*.xlsx
+*.csv
+*.log
+

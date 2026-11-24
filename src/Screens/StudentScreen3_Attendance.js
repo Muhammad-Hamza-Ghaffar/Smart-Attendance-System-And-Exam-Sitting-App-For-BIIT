@@ -50,7 +50,14 @@ const CourseCard = ({ course, onPress }) => {
           <Ionicons name="chevron-forward" size={moderateScale(20)} color="#6b7280" />
         </View>
 
-        <Text style={styles.teacher}>{course.teacher}</Text>
+        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: scale(4) }}>
+          <Text style={styles.teacher}>{course.teacher}</Text>
+          {course.sessionName ? (
+            <View style={{ backgroundColor: '#e0e7ff', paddingHorizontal: scale(8), paddingVertical: verticalScale(2), borderRadius: scale(10) }}>
+              <Text style={{ fontSize: moderateScale(11), fontWeight: '600', color: '#3730a3' }}>{course.sessionName}</Text>
+            </View>
+          ) : null}
+        </View>
 
         <View style={styles.rowBetween}>
           <Text style={styles.classText}>
@@ -123,6 +130,7 @@ const StudentScreen3_Attendance = ({ route, navigation }) => {
          if (!courseMap[r.Subject]) {
              courseMap[r.Subject] = {
                  title: r.Subject,
+                 sessionName: r.SessionName || r.session_name || '',
                  teacherMap: {}, // Map of role -> teacher name
                  attended: 0,
                  total: 0,
@@ -177,6 +185,7 @@ const StudentScreen3_Attendance = ({ route, navigation }) => {
     { title: "Today's Timetable", icon: "calendar-month-outline", type: "MaterialCommunityIcons", screen: "StudentScreen1" },
     { title: "Week Timetable", icon: "calendar-outline", type: "Ionicons", screen: "StudentScreen2" },
     { title: "Attendance", icon: "checklist", type: "MaterialIcons", screen: "StudentScreen3_Attendance" },
+    { title: "Datesheet", icon: "school-outline", type: "Ionicons", screen: "StudentScreen_Datesheet" },
   ];
 
   const handleMenuNavigate = (screen) => {
@@ -186,8 +195,9 @@ const StudentScreen3_Attendance = ({ route, navigation }) => {
   };
 
   const renderIcon = (item) => {
+    const isActive = item.screen === 'StudentScreen3_Attendance';
     const size = moderateScale(22);
-    const color = "#fff";
+    const color = isActive ? "#0e7245" : "#fff";
     switch (item.type) {
       case "MaterialCommunityIcons":
         return <MaterialCommunityIcons name={item.icon} size={size} color={color} style={{ marginRight: moderateScale(14) }} />;
@@ -272,18 +282,21 @@ const StudentScreen3_Attendance = ({ route, navigation }) => {
           {/* DROPDOWN MENU */}
           {open && (
             <View style={styles.dropdown}>
-              {menuItems.map((item, index) => (
-                <Pressable
-                  key={index}
-                  style={({ pressed }) => [styles.menuItem, pressed && styles.menuItemHover]}
-                  onPress={() => handleMenuNavigate(item.screen)}
-                >
-                  <View style={styles.menuRow}>
-                    {renderIcon(item)}
-                    <Text style={styles.menuText}>{item.title}</Text>
-                  </View>
-                </Pressable>
-              ))}
+              {menuItems.map((item, index) => {
+                const isActive = item.screen === 'StudentScreen3_Attendance';
+                return (
+                  <Pressable
+                    key={index}
+                    style={({ pressed }) => [styles.menuItem, isActive && styles.activeMenuItemPill, pressed && styles.menuItemHover]}
+                    onPress={() => handleMenuNavigate(item.screen)}
+                  >
+                    <View style={styles.menuRow}>
+                      {renderIcon(item)}
+                      <Text style={[styles.menuText, isActive && styles.activeMenuText]}>{item.title}</Text>
+                    </View>
+                  </Pressable>
+                );
+              })}
             </View>
           )}
 
@@ -397,9 +410,11 @@ const styles = StyleSheet.create({
   line: { width: moderateScale(22), height: 3, backgroundColor: '#fff', marginVertical: 2, borderRadius: 2 },
   dropdown: { backgroundColor: '#2a8c4a', borderRadius: moderateScale(10), marginTop: verticalScale(10), paddingVertical: verticalScale(6), elevation: 6 },
   menuItem: { paddingVertical: verticalScale(11), paddingHorizontal: width * 0.04, borderRadius: moderateScale(8) },
+  activeMenuItemPill: { backgroundColor: '#ffffff', borderRadius: moderateScale(10), paddingVertical: verticalScale(10), marginVertical: 2 },
   menuItemHover: { backgroundColor: '#1c7a3e' },
   menuRow: { flexDirection: 'row', alignItems: 'center' },
   menuText: { color: '#fff', fontSize: moderateScale(16) },
+  activeMenuText: { color: '#0e7245', fontWeight: 'bold' },
 
   notifDropdown: { position: 'absolute', top: verticalScale(55), right: width * 0.05, width: '90%', backgroundColor: '#0e7245', borderRadius: moderateScale(15), zIndex: 1000, elevation: 10, overflow: 'hidden' },
   notifHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', padding: moderateScale(15), backgroundColor: '#0e7245' },

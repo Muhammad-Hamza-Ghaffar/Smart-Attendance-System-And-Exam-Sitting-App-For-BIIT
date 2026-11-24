@@ -13,7 +13,7 @@ import {
   Dimensions,
   Alert,
 } from "react-native";
-import { fetchApi } from '../services/api';
+import { fetchApi, getTodayDayName } from '../services/api';
 import MaterialIcons from 'react-native-vector-icons/MaterialIcons';
 import Ionicons from 'react-native-vector-icons/Ionicons';
 import Feather from 'react-native-vector-icons/Feather';
@@ -56,17 +56,18 @@ const StudentScreen1 = ({ route, navigation }) => {
       const data = await fetchApi(`/api/student/${user.id}/timetable`);
       console.log("DEBUG: API Response Received:", JSON.stringify(data, null, 2));
 
-      const dayNames = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
-      const currentDay = dayNames[new Date().getDay()].trim().toLowerCase();
+      const currentDay = getTodayDayName().trim().toLowerCase();
       console.log("DEBUG: Today is:", currentDay);
 
-      const todaysClasses = data.filter(item => {
+      const safeData = Array.isArray(data) ? data : [];
+      const todaysClasses = safeData.filter(item => {
         const itemDay = item.Day ? item.Day.trim().toLowerCase() : "";
         console.log(`DEBUG: Comparing DB Day '${itemDay}' with Current Day '${currentDay}'`);
         return itemDay === currentDay;
       });
 
-      setTimetable(todaysClasses);
+      const { sortTimetableByTime } = require('../services/api');
+      setTimetable(sortTimetableByTime(todaysClasses));
     } catch (error) {
       console.error("DEBUG API Error:", error);
       Alert.alert("Connection Error", "Check your API or Database connection.");
@@ -86,6 +87,7 @@ const StudentScreen1 = ({ route, navigation }) => {
     { title: "Today's Timetable", icon: "calendar-month-outline", type: "MaterialCommunityIcons", screen: 'StudentScreen1' },
     { title: "Week Timetable", icon: "calendar-outline", type: "Ionicons", screen: 'StudentScreen2' },
     { title: "Attendance", icon: "checklist", type: "MaterialIcons", screen: 'StudentScreen3_Attendance' },
+    { title: "Datesheet", icon: "school-outline", type: "Ionicons", screen: 'StudentScreen_Datesheet' },
   ];
 
   const handleMenuNavigate = (screen) => {
@@ -95,8 +97,9 @@ const StudentScreen1 = ({ route, navigation }) => {
   };
 
   const renderIcon = (item) => {
+    const isActive = item.screen === 'StudentScreen1';
     const size = moderateScale(22);
-    const color = "#fff";
+    const color = isActive ? "#0e7245" : "#fff";
     switch (item.type) {
       case "MaterialCommunityIcons":
         return <MaterialIcons name="calendar-today" size={size} color={color} style={{ marginRight: 15 }} />;
@@ -216,18 +219,21 @@ const StudentScreen1 = ({ route, navigation }) => {
         {/* DROPDOWN MENU */}
         {open && (
           <View style={styles.dropdown}>
-            {menuItems.map((item, index) => (
-              <TouchableOpacity
-                key={index}
-                style={styles.menuItem}
-                onPress={() => handleMenuNavigate(item.screen)}
-              >
-                <View style={styles.menuRow}>
-                  {renderIcon(item)}
-                  <Text style={styles.menuText}>{item.title}</Text>
-                </View>
-              </TouchableOpacity>
-            ))}
+            {menuItems.map((item, index) => {
+              const isActive = item.screen === 'StudentScreen1';
+              return (
+                <TouchableOpacity
+                  key={index}
+                  style={[styles.menuItem, isActive && styles.activeMenuItemPill]}
+                  onPress={() => handleMenuNavigate(item.screen)}
+                >
+                  <View style={styles.menuRow}>
+                    {renderIcon(item)}
+                    <Text style={[styles.menuText, isActive && styles.activeMenuText]}>{item.title}</Text>
+                  </View>
+                </TouchableOpacity>
+              );
+            })}
           </View>
         )}
       </View>
@@ -259,29 +265,69 @@ const StudentScreen1 = ({ route, navigation }) => {
             </View>
           </View>
         ) : (
-          timetable.map((item, index) => (
-            <View key={index} style={styles.card}>
-              <Text style={styles.cardTitle}>{item.Subject}</Text>
-              <Text style={styles.cardTeacher}>{item.TeacherName}</Text>
+          timetable.map((item, index) => {
+            const isCombine = item.IsCombineTeachers || (item.TeacherName && (item.TeacherName.includes('&') || item.TeacherName.includes(',')));
+            const isLab = item.Room?.toLowerCase().includes('lab');
 
-              <View style={styles.cardInfoRow}>
-                <View style={styles.cardInfoItem}>
-                  <Ionicons name="time-outline" size={moderateScale(18)} color="#1a7a3c" />
-                  <Text style={styles.cardInfoText}>{item.Time}</Text>
+            return (
+              <View key={index} style={[styles.card, isCombine && styles.cardCombine]}>
+                <View style={styles.cardHeaderRow}>
+                  <Text style={[styles.cardTitle, { flex: 1, marginRight: 8 }]} numberOfLines={2}>{item.Subject}</Text>
+                  {isCombine ? (
+                    <View style={styles.combineBadge}>
+                      <Ionicons name="people" size={13} color="#047857" style={{ marginRight: 4 }} />
+                      <Text style={styles.combineBadgeText}>Combine Class</Text>
+                    </View>
+                  ) : (
+                    <View style={styles.singleBadge}>
+                      <Ionicons name="person" size={12} color="#6b7280" style={{ marginRight: 3 }} />
+                      <Text style={styles.singleBadgeText}>Solo</Text>
+                    </View>
+                  )}
                 </View>
-                <View style={styles.cardInfoItem}>
-                  <Ionicons name="location-outline" size={moderateScale(18)} color="#dc2626" />
-                  <Text style={styles.cardInfoText}>{item.Room}</Text>
+
+                <View style={styles.teacherRow}>
+                  <Ionicons 
+                    name={isCombine ? "people-outline" : "person-outline"} 
+                    size={16} 
+                    color={isCombine ? "#047857" : "#4b5563"} 
+                    style={{ marginRight: 6 }} 
+                  />
+                  <Text style={[styles.cardTeacher, isCombine && styles.cardTeacherCombine]} numberOfLines={2}>
+                    {item.TeacherName}
+                  </Text>
+                </View>
+
+                <View style={styles.cardInfoRow}>
+                  <View style={styles.cardInfoItem}>
+                    <Ionicons name="time-outline" size={moderateScale(18)} color="#1a7a3c" />
+                    <Text style={styles.cardInfoText}>{item.Time}</Text>
+                  </View>
+                  <View style={styles.cardInfoItem}>
+                    <Ionicons name="location-outline" size={moderateScale(18)} color="#dc2626" />
+                    <Text style={styles.cardInfoText}>{item.Room}</Text>
+                  </View>
+                </View>
+
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                  <View style={[styles.classBadge, isLab ? styles.classBadgeLab : styles.classBadgeLec]}>
+                    <Text style={styles.classBadgeText}>
+                      {isLab ? '🧪 Lab' : '📖 Lecture'}
+                    </Text>
+                  </View>
+                  {isCombine ? (
+                    <View style={styles.slotTagCombine}>
+                      <Text style={styles.slotTagCombineText}>Dual Faculty Class</Text>
+                    </View>
+                  ) : (
+                    <View style={styles.slotTagSingle}>
+                      <Text style={styles.slotTagSingleText}>Single Teacher Class</Text>
+                    </View>
+                  )}
                 </View>
               </View>
-
-              <View style={styles.classBadge}>
-                <Text style={styles.classBadgeText}>
-                  {item.Room?.toLowerCase().includes('lab') ? 'Lab' : 'Lecture'}
-                </Text>
-              </View>
-            </View>
-          ))
+            );
+          })
         )}
       </ScrollView>
     </SafeAreaView>
@@ -423,20 +469,94 @@ const styles = StyleSheet.create({
     padding: 18,
     marginBottom: 18,
   },
-  cardTitle: { fontSize: 20, fontWeight: 'bold', color: '#111' },
-  cardTeacher: { fontSize: 15, color: '#666', marginTop: 4, marginBottom: 12 },
-  cardInfoRow: { flexDirection: 'row', gap: 25, marginBottom: 18 },
+  cardCombine: {
+    backgroundColor: '#f0fdf4',
+    borderColor: '#059669',
+    borderWidth: 2,
+  },
+  cardHeaderRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'flex-start',
+    marginBottom: 6,
+  },
+  cardTitle: { fontSize: 18, fontWeight: 'bold', color: '#111' },
+  teacherRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginTop: 2,
+    marginBottom: 12,
+  },
+  cardTeacher: { fontSize: 14, color: '#4b5563', flex: 1 },
+  cardTeacherCombine: { color: '#047857', fontWeight: '700' },
+  combineBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#d1fae5',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 6,
+    borderWidth: 1,
+    borderColor: '#a7f3d0',
+  },
+  combineBadgeText: {
+    fontSize: 11,
+    color: '#047857',
+    fontWeight: 'bold',
+  },
+  singleBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#f3f4f6',
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 6,
+  },
+  singleBadgeText: {
+    fontSize: 11,
+    color: '#6b7280',
+    fontWeight: '600',
+  },
+  cardInfoRow: { flexDirection: 'row', gap: 25, marginBottom: 14 },
   cardInfoItem: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   cardInfoText: { fontSize: 14, color: '#444', fontWeight: '500' },
 
   classBadge: {
     backgroundColor: '#1a7a3c',
     alignSelf: 'flex-start',
-    paddingHorizontal: 20,
-    paddingVertical: 6,
+    paddingHorizontal: 12,
+    paddingVertical: 5,
     borderRadius: 8
   },
-  classBadgeText: { color: '#fff', fontWeight: 'bold', fontSize: 14 },
+  classBadgeLab: {
+    backgroundColor: '#0284c7',
+  },
+  classBadgeLec: {
+    backgroundColor: '#1a7a3c',
+  },
+  classBadgeText: { color: '#fff', fontWeight: 'bold', fontSize: 12 },
+  slotTagCombine: {
+    backgroundColor: '#e0f2fe',
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 8,
+  },
+  slotTagCombineText: {
+    fontSize: 12,
+    color: '#0369a1',
+    fontWeight: '600',
+  },
+  slotTagSingle: {
+    backgroundColor: '#f3f4f6',
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 8,
+  },
+  slotTagSingleText: {
+    fontSize: 12,
+    color: '#6b7280',
+    fontWeight: '600',
+  },
 
   emptyContainer: { alignItems: 'center', marginTop: 80, paddingHorizontal: 20 },
   emptyText: { color: '#666', fontSize: 16, marginTop: 10, fontWeight: '500', textAlign: 'center' },
@@ -467,8 +587,10 @@ const styles = StyleSheet.create({
     shadowRadius: 4,
   },
   menuItem: { padding: 12, borderBottomWidth: 0.5, borderBottomColor: 'rgba(255,255,255,0.1)' },
+  activeMenuItemPill: { backgroundColor: '#ffffff', borderRadius: 10, borderBottomWidth: 0, paddingVertical: 10, marginVertical: 2 },
   menuRow: { flexDirection: 'row', alignItems: 'center' },
-  menuText: { color: '#fff', fontSize: 16, fontWeight: '500' }
+  menuText: { color: '#fff', fontSize: 16, fontWeight: '500' },
+  activeMenuText: { color: '#0e7245', fontWeight: 'bold' }
 });
 
 export default StudentScreen1;

@@ -30,6 +30,12 @@ const SessionCard = ({ session, onRecheck }) => {
           <Text style={styles.sessionRole}>{session.role}</Text>
           <Text style={styles.sessionDot}> • </Text>
           <Text style={styles.sessionTeacher}>{session.teacher}</Text>
+          {session.sessionName ? (
+            <>
+              <Text style={styles.sessionDot}> • </Text>
+              <Text style={[styles.sessionRole, { color: '#4f46e5' }]}>{session.sessionName}</Text>
+            </>
+          ) : null}
         </View>
         <View style={styles.sessionRight}>
           {isAbsent && (
@@ -89,7 +95,8 @@ const StudentScreen4_AttendanceDetails = ({ route, navigation }) => {
     try {
       setLoading(true);
       const { fetchApi } = require("../services/api");
-      const data = await fetchApi(`/api/attendance/student/${user?.id || 1}`);
+      if (!user?.id) { setSessions([]); setLoading(false); return; }
+      const data = await fetchApi(`/api/attendance/student/${user.id}`);
 
       const courseSessions = data
         .filter(s => s.Subject === course?.title)
@@ -100,7 +107,8 @@ const StudentScreen4_AttendanceDetails = ({ route, navigation }) => {
           time: "09:00 AM",
           status: s.Status,
           role: s.SecName.toLowerCase().includes('lab') ? 'Lab' : 'Lecture',
-          teacher: s.Teacher
+          teacher: s.Teacher,
+          sessionName: s.SessionName || s.session_name || ''
         }))
         .sort((a, b) => new Date(b.date) - new Date(a.date));
 
@@ -144,6 +152,7 @@ const StudentScreen4_AttendanceDetails = ({ route, navigation }) => {
     { title: "Today's Timetable", icon: "calendar-month-outline", type: "MaterialCommunityIcons", screen: "StudentScreen1" },
     { title: "Week Timetable", icon: "calendar-outline", type: "Ionicons", screen: "StudentScreen2" },
     { title: "Attendance", icon: "checklist", type: "MaterialIcons", screen: "StudentScreen3_Attendance" },
+    { title: "Datesheet", icon: "school-outline", type: "Ionicons", screen: "StudentScreen_Datesheet" },
   ];
 
   const handleMenuNavigate = (screen) => {
