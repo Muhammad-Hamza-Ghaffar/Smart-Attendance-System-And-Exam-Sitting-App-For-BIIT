@@ -13,7 +13,7 @@ import {
   Dimensions,
   Alert,
 } from "react-native";
-import { fetchApi, getTodayDayName } from '../services/api';
+import { fetchApi, getTodayDayName, getTodayDateString } from '../services/api';
 import MaterialIcons from 'react-native-vector-icons/MaterialIcons';
 import Ionicons from 'react-native-vector-icons/Ionicons';
 import Feather from 'react-native-vector-icons/Feather';
@@ -24,6 +24,7 @@ const moderateScale = (size, factor = 0.5) => size + ((width / 375 * size) - siz
 const StudentScreen1 = ({ route, navigation }) => {
   const user = route.params?.user || { id: 1, name: "Student" };
   const [timetable, setTimetable] = useState([]);
+  const [dayStatus, setDayStatus] = useState(null);
   const [loading, setLoading] = useState(true);
   const [open, setOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
@@ -53,17 +54,23 @@ const StudentScreen1 = ({ route, navigation }) => {
       setLoading(true);
       console.log("DEBUG: Fetching timetable for Student ID:", user.id);
 
-      const data = await fetchApi(`/api/student/${user.id}/timetable`);
-      console.log("DEBUG: API Response Received:", JSON.stringify(data, null, 2));
+      const todayStr = getTodayDateString();
+      const [data, statusRes] = await Promise.all([
+        fetchApi(`/api/student/${user.id}/timetable`),
+        fetchApi(`/api/calendar/day-status?date=${encodeURIComponent(todayStr)}`).catch(() => null),
+      ]);
+      setDayStatus(statusRes);
 
-      const currentDay = getTodayDayName().trim().toLowerCase();
-      console.log("DEBUG: Today is:", currentDay);
+      if (statusRes?.IsHoliday) {
+        setTimetable([]);
+        return;
+      }
 
+      const effectiveDay = (statusRes?.EffectiveDayName || getTodayDayName()).trim().toLowerCase();
       const safeData = Array.isArray(data) ? data : [];
       const todaysClasses = safeData.filter(item => {
         const itemDay = item.Day ? item.Day.trim().toLowerCase() : "";
-        console.log(`DEBUG: Comparing DB Day '${itemDay}' with Current Day '${currentDay}'`);
-        return itemDay === currentDay;
+        return itemDay === effectiveDay;
       });
 
       const { sortTimetableByTime } = require('../services/api');
@@ -245,12 +252,41 @@ const StudentScreen1 = ({ route, navigation }) => {
           <Text style={styles.dateText}>{formattedDate}</Text>
         </View>
 
+        {/* ── CALENDAR / DAY OVERRIDE BANNER ── */}
+        {dayStatus && dayStatus.StatusType !== 'Normal' && (
+          <View style={[
+            styles.calendarBanner,
+            dayStatus.IsHoliday ? styles.calendarBannerHoliday : styles.calendarBannerOverride
+          ]}>
+            <Feather
+              name={dayStatus.IsHoliday ? "alert-circle" : "repeat"}
+              size={18}
+              color={dayStatus.IsHoliday ? "#991b1b" : "#166534"}
+              style={{ marginRight: 10 }}
+            />
+            <View style={{ flex: 1 }}>
+              <Text style={[styles.calendarBannerTitle, { color: dayStatus.IsHoliday ? "#991b1b" : "#166534" }]}>
+                {dayStatus.Title || dayStatus.StatusType}
+              </Text>
+              {!!dayStatus.Message && (
+                <Text style={[styles.calendarBannerSub, { color: dayStatus.IsHoliday ? "#b91c1c" : "#15803d" }]}>
+                  {dayStatus.Message}
+                </Text>
+              )}
+            </View>
+          </View>
+        )}
+
         {loading ? (
           <ActivityIndicator size="large" color="#1a7a3c" style={{ marginTop: 50 }} />
         ) : timetable.length === 0 ? (
           <View style={styles.emptyContainer}>
             <Feather name="info" size={40} color="#ccc" />
-            <Text style={styles.emptyText}>No classes scheduled for today.</Text>
+            <Text style={styles.emptyText}>
+              {dayStatus?.IsHoliday
+                ? (dayStatus.Title || "Today is a Holiday.")
+                : "No classes scheduled for today."}
+            </Text>
 
             <TouchableOpacity
               style={styles.viewWeeklyBtn}
@@ -590,7 +626,19 @@ const styles = StyleSheet.create({
   activeMenuItemPill: { backgroundColor: '#ffffff', borderRadius: 10, borderBottomWidth: 0, paddingVertical: 10, marginVertical: 2 },
   menuRow: { flexDirection: 'row', alignItems: 'center' },
   menuText: { color: '#fff', fontSize: 16, fontWeight: '500' },
-  activeMenuText: { color: '#0e7245', fontWeight: 'bold' }
+  activeMenuText: { color: '#0e7245', fontWeight: 'bold' },
+  calendarBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    padding: 12,
+    borderRadius: 12,
+    marginBottom: 14,
+    borderWidth: 1,
+  },
+  calendarBannerHoliday: { backgroundColor: '#fef2f2', borderColor: '#fecaca' },
+  calendarBannerOverride: { backgroundColor: '#f0fdf4', borderColor: '#bbf7d0' },
+  calendarBannerTitle: { fontSize: 14, fontWeight: 'bold' },
+  calendarBannerSub: { fontSize: 12, marginTop: 2 },
 });
 
 export default StudentScreen1;

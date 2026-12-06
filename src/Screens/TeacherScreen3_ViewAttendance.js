@@ -128,6 +128,41 @@ const TeacherScreen3_ViewAttendance = ({ route, navigation }) => {
     const [activeProofIndex, setActiveProofIndex] = useState(0);
     const [fetchingImage, setFetchingImage] = useState(false);
 
+    // Blockchain Ledger Modal States
+    const [blockchainModalOpen, setBlockchainModalOpen] = useState(false);
+    const [blockchainLoading, setBlockchainLoading] = useState(false);
+    const [blockchainData, setBlockchainData] = useState(null);
+    const [blockchainVerify, setBlockchainVerify] = useState(null);
+    const [verifyingChain, setVerifyingChain] = useState(false);
+
+    const openBlockchainLedger = async () => {
+        setBlockchainModalOpen(true);
+        setBlockchainLoading(true);
+        setBlockchainVerify(null);
+        try {
+            const { fetchApi } = require("../services/api");
+            const res = await fetchApi("/api/attendance/blockchain/ledger");
+            setBlockchainData(res);
+        } catch (err) {
+            setBlockchainData({ online: false, message: err.message || "Failed to load blockchain ledger.", chain: [] });
+        } finally {
+            setBlockchainLoading(false);
+        }
+    };
+
+    const handleVerifyChain = async () => {
+        setVerifyingChain(true);
+        try {
+            const { fetchApi } = require("../services/api");
+            const res = await fetchApi("/api/attendance/blockchain/verify");
+            setBlockchainVerify(res);
+        } catch (err) {
+            setBlockchainVerify({ online: false, valid: false, reason: err.message || "Verification failed." });
+        } finally {
+            setVerifyingChain(false);
+        }
+    };
+
     const targetDayName = (dayName || "").trim().toLowerCase();
 
     // Helper to safely parse dates without UTC timezone shift
@@ -1087,7 +1122,7 @@ const TeacherScreen3_ViewAttendance = ({ route, navigation }) => {
                         </View>
                     </View>
                 </Modal>
-            </SafeAreaView>
+        </SafeAreaView>
         );
     }
 
@@ -1124,13 +1159,14 @@ const TeacherScreen3_ViewAttendance = ({ route, navigation }) => {
                         <Text style={styles.backBtnPillText}>Back</Text>
                     </TouchableOpacity>
 
-                    {/* Section Pill (Compact display for 14 sections) */}
-                    <View style={styles.sectionHeaderPill}>
-                        <MaterialCommunityIcons name="google-classroom" size={13} color="#a7f3d0" style={{ marginRight: 4 }} />
-                        <Text style={styles.sectionHeaderPillText} numberOfLines={1}>
-                            {sectionDisplayInfo.title}
-                        </Text>
-                    </View>
+                    <TouchableOpacity
+                        style={styles.blockchainBtnPill}
+                        onPress={openBlockchainLedger}
+                        activeOpacity={0.8}
+                    >
+                        <MaterialCommunityIcons name="cube-outline" size={14} color="#fff" style={{ marginRight: 4 }} />
+                        <Text style={styles.blockchainBtnPillText}>Blocks</Text>
+                    </TouchableOpacity>
 
                     {isCombineTeachers && (
                         <View style={[styles.sectionHeaderPill, { backgroundColor: "#065f46", borderColor: "#34d399", borderWidth: 1, marginLeft: 6 }]}>
@@ -1624,6 +1660,112 @@ const TeacherScreen3_ViewAttendance = ({ route, navigation }) => {
                         <TouchableOpacity style={styles.modalDoneBtn} onPress={() => setImageModalVisible(false)}>
                             <Text style={styles.modalDoneBtnText}>Close</Text>
                         </TouchableOpacity>
+                    </View>
+                </View>
+            </Modal>
+            {/* ── BLOCKCHAIN LEDGER & VERIFY MODAL ── */}
+            <Modal visible={blockchainModalOpen} transparent animationType="slide">
+                <View style={styles.bcModalOverlay}>
+                    <View style={styles.bcModalContainer}>
+                        <View style={styles.bcModalHeader}>
+                            <View style={{ flexDirection: "row", alignItems: "center", flex: 1 }}>
+                                <MaterialCommunityIcons name="cube-scan" size={22} color="#176734" style={{ marginRight: 8 }} />
+                                <View style={{ flex: 1 }}>
+                                    <Text style={styles.bcModalTitle}>Attendance Blockchain</Text>
+                                    <Text style={styles.bcModalSub}>
+                                        {blockchainData?.online
+                                            ? `Node: ${blockchainData.nodeName || "Local"} • ${blockchainData.length || 0} Blocks`
+                                            : "Distributed P2P Ledger"}
+                                    </Text>
+                                </View>
+                            </View>
+                            <TouchableOpacity onPress={() => setBlockchainModalOpen(false)}>
+                                <Ionicons name="close" size={22} color="#6b7280" />
+                            </TouchableOpacity>
+                        </View>
+
+                        <View style={{ flexDirection: "row", gap: 8, marginBottom: 10 }}>
+                            <TouchableOpacity
+                                style={styles.bcVerifyBtn}
+                                onPress={handleVerifyChain}
+                                disabled={verifyingChain}
+                            >
+                                {verifyingChain ? (
+                                    <ActivityIndicator color={WHITE} size="small" />
+                                ) : (
+                                    <>
+                                        <Ionicons name="shield-checkmark-outline" size={16} color={WHITE} style={{ marginRight: 6 }} />
+                                        <Text style={styles.bcVerifyBtnText}>Verify Chain & Peers</Text>
+                                    </>
+                                )}
+                            </TouchableOpacity>
+                            <TouchableOpacity style={styles.bcRefreshBtn} onPress={openBlockchainLedger}>
+                                <Ionicons name="refresh" size={18} color="#176734" />
+                            </TouchableOpacity>
+                        </View>
+
+                        {blockchainVerify && (
+                            <View style={[
+                                styles.bcStatusBanner,
+                                blockchainVerify.valid ? styles.bcStatusValid : styles.bcStatusInvalid
+                            ]}>
+                                <Text style={[
+                                    styles.bcStatusText,
+                                    { color: blockchainVerify.valid ? "#166534" : "#991b1b" }
+                                ]}>
+                                    {blockchainVerify.valid ? "✅ Chain Intact: " : "❌ Tampering / Offline: "}
+                                    {blockchainVerify.reason}
+                                </Text>
+                                {Array.isArray(blockchainVerify.peerResults) && blockchainVerify.peerResults.length > 0 && (
+                                    <Text style={{ fontSize: 11, color: "#374151", marginTop: 3 }}>
+                                        Peers Synced: {blockchainVerify.peerResults.filter((p) => p.online && p.matchesLocal).length}/{blockchainVerify.peerResults.length} online & matching
+                                    </Text>
+                                )}
+                            </View>
+                        )}
+
+                        <ScrollView style={{ maxHeight: 380 }} showsVerticalScrollIndicator={true}>
+                            {blockchainLoading ? (
+                                <ActivityIndicator color="#176734" style={{ marginVertical: 24 }} />
+                            ) : !blockchainData?.online ? (
+                                <View style={{ padding: 20, alignItems: "center" }}>
+                                    <MaterialCommunityIcons name="server-off" size={36} color="#9ca3af" />
+                                    <Text style={{ marginTop: 8, fontSize: 13, color: "#6b7280", textAlign: "center" }}>
+                                        {blockchainData?.message || "Blockchain node is offline."}
+                                    </Text>
+                                </View>
+                            ) : (
+                                [...(blockchainData.chain || [])].reverse().map((blk) => (
+                                    <View key={blk.index} style={styles.bcBlockCard}>
+                                        <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginBottom: 4 }}>
+                                            <View style={styles.bcIndexBadge}>
+                                                <Text style={styles.bcIndexBadgeText}>Block #{blk.index}</Text>
+                                            </View>
+                                            <Text style={{ fontSize: 11, color: "#6b7280" }}>
+                                                {String(blk.timestamp || "").replace("T", " ").slice(0, 19)}
+                                            </Text>
+                                        </View>
+                                        <Text style={styles.bcHashText} numberOfLines={1}>Hash: {blk.hash}</Text>
+                                        <Text style={styles.bcHashText} numberOfLines={1}>Prev: {blk.previousHash}</Text>
+                                        <View style={styles.bcDataBox}>
+                                            <Text style={styles.bcDataText}>
+                                                Action: {blk.data?.action || "TX"}
+                                                {blk.data?.date ? ` • Date: ${blk.data.date}` : ""}
+                                                {blk.data?.secId ? ` • SecId: ${blk.data.secId}` : ""}
+                                                {blk.data?.attId ? ` • AttId: ${blk.data.attId}` : ""}
+                                                {blk.data?.newStatus ? ` (${blk.data.oldStatus} → ${blk.data.newStatus})` : ""}
+                                            </Text>
+                                            {Array.isArray(blk.data?.records) && blk.data.records.length > 0 && (
+                                                <Text style={{ fontSize: 11, color: "#4b5563", marginTop: 2 }} numberOfLines={2}>
+                                                    Records ({blk.data.records.length}): {blk.data.records.slice(0, 4).join(", ")}
+                                                    {blk.data.records.length > 4 ? "..." : ""}
+                                                </Text>
+                                            )}
+                                        </View>
+                                    </View>
+                                ))
+                            )}
+                        </ScrollView>
                     </View>
                 </View>
             </Modal>
@@ -2576,6 +2718,130 @@ const styles = StyleSheet.create({
         color: WHITE,
         fontSize: 12,
         fontWeight: "700",
+    },
+    blockchainBtnPill: {
+        flexDirection: "row",
+        alignItems: "center",
+        backgroundColor: "#047857",
+        paddingHorizontal: 10,
+        paddingVertical: 5,
+        borderRadius: 14,
+        borderWidth: 1,
+        borderColor: "#34d399",
+        marginLeft: 6,
+    },
+    blockchainBtnPillText: {
+        color: WHITE,
+        fontSize: 12,
+        fontWeight: "bold",
+    },
+    bcModalOverlay: {
+        flex: 1,
+        backgroundColor: "rgba(0,0,0,0.5)",
+        justifyContent: "center",
+        padding: 16,
+    },
+    bcModalContainer: {
+        backgroundColor: WHITE,
+        borderRadius: 18,
+        padding: 16,
+        maxHeight: "88%",
+    },
+    bcModalHeader: {
+        flexDirection: "row",
+        alignItems: "center",
+        justifyContent: "space-between",
+        marginBottom: 12,
+    },
+    bcModalTitle: {
+        fontSize: 16,
+        fontWeight: "bold",
+        color: "#111827",
+    },
+    bcModalSub: {
+        fontSize: 12,
+        color: "#6b7280",
+    },
+    bcVerifyBtn: {
+        flex: 1,
+        flexDirection: "row",
+        alignItems: "center",
+        justifyContent: "center",
+        backgroundColor: "#176734",
+        paddingVertical: 10,
+        borderRadius: 10,
+    },
+    bcVerifyBtnText: {
+        color: WHITE,
+        fontWeight: "bold",
+        fontSize: 13,
+    },
+    bcRefreshBtn: {
+        paddingHorizontal: 12,
+        justifyContent: "center",
+        alignItems: "center",
+        borderRadius: 10,
+        borderWidth: 1,
+        borderColor: "#176734",
+        backgroundColor: "#f0fdf4",
+    },
+    bcStatusBanner: {
+        padding: 10,
+        borderRadius: 10,
+        marginBottom: 10,
+        borderWidth: 1,
+    },
+    bcStatusValid: {
+        backgroundColor: "#f0fdf4",
+        borderColor: "#bbf7d0",
+    },
+    bcStatusInvalid: {
+        backgroundColor: "#fef2f2",
+        borderColor: "#fecaca",
+    },
+    bcStatusText: {
+        fontSize: 12.5,
+        fontWeight: "bold",
+    },
+    bcBlockCard: {
+        backgroundColor: "#f9fafb",
+        borderWidth: 1,
+        borderColor: "#e5e7eb",
+        borderLeftWidth: 4,
+        borderLeftColor: "#176734",
+        borderRadius: 10,
+        padding: 10,
+        marginBottom: 8,
+    },
+    bcIndexBadge: {
+        backgroundColor: "#176734",
+        paddingHorizontal: 8,
+        paddingVertical: 2,
+        borderRadius: 10,
+    },
+    bcIndexBadgeText: {
+        color: WHITE,
+        fontSize: 11,
+        fontWeight: "bold",
+    },
+    bcHashText: {
+        fontSize: 11,
+        color: "#4b5563",
+        fontFamily: "monospace",
+        marginTop: 2,
+    },
+    bcDataBox: {
+        backgroundColor: WHITE,
+        borderRadius: 6,
+        padding: 6,
+        marginTop: 6,
+        borderWidth: 1,
+        borderColor: "#e5e7eb",
+    },
+    bcDataText: {
+        fontSize: 11.5,
+        fontWeight: "600",
+        color: "#111827",
     },
 });
 

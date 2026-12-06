@@ -39,7 +39,10 @@ const DATA_TYPES = [
   { id: "student", label: "Student", icon: "account-outline", lib: "MaterialCommunityIcons" },
   { id: "timetable", label: "Timetable", icon: "calendar-blank-outline", lib: "MaterialCommunityIcons" },
   { id: "seatingplan", label: "Sitting Plan", icon: "chair-school", lib: "MaterialCommunityIcons" },
+  { id: "calendar", label: "Academic Calendar", icon: "calendar-star", lib: "MaterialCommunityIcons" },
 ];
+
+const WEEK_DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 
 // ─────────────────────────────────────────
 // Menu dropdown items
@@ -80,7 +83,6 @@ const AdminScreen1_Dashboard = ({ navigation }) => {
 
   const [menuOpen, setMenuOpen] = useState(false);
   const [selectedType, setSelectedType] = useState("teacher");
-  const [semesterStartDate, setSemesterStartDate] = useState(new Date().toISOString().split('T')[0]);
   const [fileName, setFileName] = useState(null);
   const [fileUri, setFileUri] = useState(null);
   const [fileType, setFileType] = useState(null);
@@ -96,6 +98,83 @@ const AdminScreen1_Dashboard = ({ navigation }) => {
   const [proposeVenue, setProposeVenue] = useState('');
   const [proposeNote, setProposeNote] = useState('');
   const [submittingProposal, setSubmittingProposal] = useState(false);
+
+  // Holiday & Day Override Manager States
+  const [calendarModalOpen, setCalendarModalOpen] = useState(false);
+  const [calendarOverview, setCalendarOverview] = useState({ Events: [], Overrides: [], TodayStatus: null });
+  const [loadingCalendar, setLoadingCalendar] = useState(false);
+  const [overrideDate, setOverrideDate] = useState(new Date().toISOString().split('T')[0]);
+  const [overrideAction, setOverrideAction] = useState('Holiday'); // 'Holiday' | 'DayOverride'
+  const [overrideFollowDay, setOverrideFollowDay] = useState('Monday');
+  const [overrideReason, setOverrideReason] = useState('');
+  const [savingOverride, setSavingOverride] = useState(false);
+
+  const loadCalendarOverview = async () => {
+    try {
+      setLoadingCalendar(true);
+      const data = await fetchApi('/api/admin/calendar/overview');
+      setCalendarOverview({
+        Events: Array.isArray(data?.Events) ? data.Events : [],
+        Overrides: Array.isArray(data?.Overrides) ? data.Overrides : [],
+        TodayStatus: data?.TodayStatus || null,
+      });
+    } catch (err) {
+      console.log("Calendar overview error:", err);
+    } finally {
+      setLoadingCalendar(false);
+    }
+  };
+
+  const handleOpenCalendarManager = () => {
+    setOverrideDate(new Date().toISOString().split('T')[0]);
+    setOverrideReason('');
+    setCalendarModalOpen(true);
+    loadCalendarOverview();
+  };
+
+  const handleSaveOverride = async () => {
+    if (!overrideDate.trim()) {
+      Alert.alert("Date Required", "Please enter a valid date (YYYY-MM-DD).");
+      return;
+    }
+    if (overrideAction === 'Holiday' && !overrideReason.trim()) {
+      Alert.alert("Reason Required", "Please enter a reason for marking this holiday.");
+      return;
+    }
+    try {
+      setSavingOverride(true);
+      await fetchApi('/api/admin/calendar/override', {
+        method: 'POST',
+        body: JSON.stringify({
+          TargetDate: overrideDate.trim(),
+          ActionType: overrideAction,
+          FollowDay: overrideAction === 'DayOverride' ? overrideFollowDay : null,
+          Reason: overrideReason.trim(),
+        }),
+      });
+      Alert.alert(
+        "✅ Saved",
+        overrideAction === 'Holiday'
+          ? `${overrideDate} marked as Holiday and teachers/students notified.`
+          : `Day override saved: ${overrideDate} will follow ${overrideFollowDay}'s timetable.`
+      );
+      setOverrideReason('');
+      loadCalendarOverview();
+    } catch (err) {
+      Alert.alert("Error", err.message || "Failed to save schedule override.");
+    } finally {
+      setSavingOverride(false);
+    }
+  };
+
+  const handleDeleteOverride = async (overrideId) => {
+    try {
+      await fetchApi(`/api/admin/calendar/override/${overrideId}`, { method: 'DELETE' });
+      loadCalendarOverview();
+    } catch (err) {
+      Alert.alert("Error", err.message || "Failed to remove override.");
+    }
+  };
 
   const loadNotifications = async () => {
     try {
@@ -184,7 +263,7 @@ const AdminScreen1_Dashboard = ({ navigation }) => {
     try {
       setImporting(true);
 
-      console.log('[Upload] Starting upload:', { fileName, fileUri, fileType, selectedType, semesterStartDate });
+      console.log('[Upload] Starting upload:', { fileName, fileUri, fileType, selectedType });
 
       const isExcel = fileName && /\.xlsx?$/i.test(fileName);
       const formData = new FormData();
@@ -194,17 +273,12 @@ const AdminScreen1_Dashboard = ({ navigation }) => {
         type: fileType || (isExcel ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' : 'text/csv'),
       });
 
-      if (selectedType === 'timetable' && semesterStartDate) {
-        formData.append('startDate', semesterStartDate);
-      }
-
       const endpointMap = {
         teacher: '/api/admin/upload/teachers',
         student: '/api/admin/upload/students',
-        timetable: semesterStartDate
-          ? `/api/admin/upload/timetable?startDate=${encodeURIComponent(semesterStartDate)}`
-          : '/api/admin/upload/timetable',
+        timetable: '/api/admin/upload/timetable',
         seatingplan: '/api/admin/upload/seatingplan',
+        calendar: '/api/admin/upload/academic-calendar',
       };
       const endpoint = endpointMap[selectedType] || '/api/admin/upload/students';
 
@@ -238,7 +312,9 @@ const AdminScreen1_Dashboard = ({ navigation }) => {
         ? "Import Student Data"
         : selectedType === "seatingplan"
           ? "Import Sitting Plan Data"
-          : "Import Timetable Data";
+          : selectedType === "calendar"
+            ? "Import Academic Calendar"
+            : "Import Timetable Data";
 
   return (
     <SafeAreaView style={styles.container}>
@@ -462,34 +538,6 @@ const AdminScreen1_Dashboard = ({ navigation }) => {
               );
             })}
 
-            {/* ── Semester Start Date Selector (for Timetable) ── */}
-            {selectedType === "timetable" && (
-              <View style={styles.semesterDateContainer}>
-                <View style={styles.semesterDateHeader}>
-                  <MCIcon name="calendar-clock" size={20} color={GREEN_MID} />
-                  <Text style={styles.semesterDateTitle}>Semester Start Date</Text>
-                </View>
-                <Text style={styles.semesterDateSubtitle}>Select the start date of this semester</Text>
-                <View style={styles.dateInputRow}>
-                  <TextInput
-                    style={styles.dateInput}
-                    value={semesterStartDate}
-                    onChangeText={setSemesterStartDate}
-                    placeholder="YYYY-MM-DD"
-                    placeholderTextColor="#9ca3af"
-                  />
-                  <TouchableOpacity
-                    style={styles.todayButton}
-                    onPress={() => setSemesterStartDate(new Date().toISOString().split('T')[0])}
-                    activeOpacity={0.8}
-                  >
-                    <MCIcon name="calendar-today" size={14} color={WHITE} style={{ marginRight: 4 }} />
-                    <Text style={styles.todayButtonText}>Today</Text>
-                  </TouchableOpacity>
-                </View>
-              </View>
-            )}
-
             {/* ── File Upload Box ── */}
             <View style={styles.uploadBox}>
               {/* Document icon */}
@@ -521,6 +569,16 @@ const AdminScreen1_Dashboard = ({ navigation }) => {
                 <MCIcon name="upload" size={18} color={WHITE} style={{ marginRight: 8 }} />
               )}
               <Text style={styles.importButtonText}>{importing ? "Importing..." : importLabel}</Text>
+            </TouchableOpacity>
+
+            {/* ── Holiday & Day Override Manager Button ── */}
+            <TouchableOpacity
+              style={styles.calendarManageBtn}
+              onPress={handleOpenCalendarManager}
+              activeOpacity={0.85}
+            >
+              <MCIcon name="calendar-edit" size={18} color={GREEN_DARK} style={{ marginRight: 8 }} />
+              <Text style={styles.calendarManageBtnText}>Manage Holidays & Day Override</Text>
             </TouchableOpacity>
 
           </View>
@@ -624,6 +682,154 @@ const AdminScreen1_Dashboard = ({ navigation }) => {
                   )}
                 </TouchableOpacity>
               </View>
+            </ScrollView>
+          </View>
+        </View>
+      </Modal>
+
+      {/* ── HOLIDAY & DAY OVERRIDE MANAGER MODAL ── */}
+      <Modal visible={calendarModalOpen} transparent animationType="slide">
+        <View style={styles.proposeModalOverlay}>
+          <View style={[styles.proposeModalContainer, { maxHeight: '88%' }]}>
+            <View style={styles.proposeModalHeader}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', flex: 1 }}>
+                <View style={styles.proposeIconCircle}>
+                  <MCIcon name="calendar-edit" size={22} color={GREEN_DARK} />
+                </View>
+                <View style={{ marginLeft: 10, flex: 1 }}>
+                  <Text style={styles.proposeModalTitle}>Holidays & Day Override</Text>
+                  <Text style={styles.proposeModalSubtitle}>Mark unexpected holiday or override timetable day</Text>
+                </View>
+              </View>
+              <TouchableOpacity onPress={() => setCalendarModalOpen(false)}>
+                <MCIcon name="close" size={22} color="#6b7280" />
+              </TouchableOpacity>
+            </View>
+
+            <ScrollView style={{ padding: 16 }} keyboardShouldPersistTaps="handled">
+              <Text style={styles.inputLabel}>Target Date (YYYY-MM-DD) *</Text>
+              <View style={styles.dateInputRow}>
+                <TextInput
+                  style={styles.dateInput}
+                  value={overrideDate}
+                  onChangeText={setOverrideDate}
+                  placeholder="YYYY-MM-DD"
+                  placeholderTextColor="#9ca3af"
+                />
+                <TouchableOpacity
+                  style={styles.todayButton}
+                  onPress={() => setOverrideDate(new Date().toISOString().split('T')[0])}
+                >
+                  <Text style={styles.todayButtonText}>Today</Text>
+                </TouchableOpacity>
+              </View>
+
+              <Text style={styles.inputLabel}>Action Type *</Text>
+              <View style={{ flexDirection: 'row', gap: 8, marginTop: 4 }}>
+                <TouchableOpacity
+                  style={[styles.modeChip, overrideAction === 'Holiday' && styles.modeChipActive]}
+                  onPress={() => setOverrideAction('Holiday')}
+                >
+                  <Text style={[styles.modeChipText, overrideAction === 'Holiday' && styles.modeChipTextActive]}>
+                    Mark Holiday
+                  </Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={[styles.modeChip, overrideAction === 'DayOverride' && styles.modeChipActive]}
+                  onPress={() => setOverrideAction('DayOverride')}
+                >
+                  <Text style={[styles.modeChipText, overrideAction === 'DayOverride' && styles.modeChipTextActive]}>
+                    Day Override
+                  </Text>
+                </TouchableOpacity>
+              </View>
+
+              {overrideAction === 'DayOverride' && (
+                <>
+                  <Text style={styles.inputLabel}>Follow Which Day's Timetable? *</Text>
+                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 4 }}>
+                    {WEEK_DAYS.map((day) => (
+                      <TouchableOpacity
+                        key={day}
+                        style={[styles.dayChip, overrideFollowDay === day && styles.dayChipActive]}
+                        onPress={() => setOverrideFollowDay(day)}
+                      >
+                        <Text style={[styles.dayChipText, overrideFollowDay === day && styles.dayChipTextActive]}>
+                          {day.slice(0, 3)}
+                        </Text>
+                      </TouchableOpacity>
+                    ))}
+                  </View>
+                </>
+              )}
+
+              <Text style={styles.inputLabel}>Reason / Note {overrideAction === 'Holiday' ? '*' : '(Optional)'}</Text>
+              <TextInput
+                style={styles.proposeInput}
+                value={overrideReason}
+                onChangeText={setOverrideReason}
+                placeholder={overrideAction === 'Holiday' ? "e.g. Emergency / Rain Holiday" : "e.g. Running Monday timetable after holiday"}
+                placeholderTextColor="#9ca3af"
+              />
+
+              <TouchableOpacity
+                style={[styles.importButton, { marginTop: 14 }, savingOverride && { opacity: 0.7 }]}
+                onPress={handleSaveOverride}
+                disabled={savingOverride}
+              >
+                {savingOverride ? (
+                  <ActivityIndicator color={WHITE} size="small" />
+                ) : (
+                  <Text style={styles.importButtonText}>Save & Notify All</Text>
+                )}
+              </TouchableOpacity>
+
+              {/* Active Overrides List */}
+              <Text style={[styles.inputLabel, { marginTop: 18, fontSize: 13.5 }]}>Active Overrides & Holidays</Text>
+              {loadingCalendar ? (
+                <ActivityIndicator color={GREEN_DARK} style={{ marginVertical: 12 }} />
+              ) : calendarOverview.Overrides.length === 0 ? (
+                <Text style={{ fontSize: 12, color: GRAY_TEXT, marginTop: 4 }}>No manual overrides set.</Text>
+              ) : (
+                calendarOverview.Overrides.map((ov) => (
+                  <View key={ov.OverrideId} style={styles.overrideListRow}>
+                    <View style={{ flex: 1 }}>
+                      <Text style={{ fontSize: 13, fontWeight: 'bold', color: BLACK_TEXT }}>
+                        {ov.TargetDate} • {ov.ActionType === 'Holiday' ? 'Holiday' : `Follow ${ov.FollowDay}`}
+                      </Text>
+                      {!!ov.Reason && <Text style={{ fontSize: 11.5, color: GRAY_TEXT }}>{ov.Reason}</Text>}
+                    </View>
+                    <TouchableOpacity onPress={() => handleDeleteOverride(ov.OverrideId)} style={{ padding: 6 }}>
+                      <MCIcon name="delete-outline" size={20} color="#dc2626" />
+                    </TouchableOpacity>
+                  </View>
+                ))
+              )}
+
+              {/* Imported Academic Calendar Events */}
+              <Text style={[styles.inputLabel, { marginTop: 16, fontSize: 13.5 }]}>
+                Academic Calendar ({calendarOverview.Events.length})
+              </Text>
+              {calendarOverview.Events.length === 0 ? (
+                <Text style={{ fontSize: 12, color: GRAY_TEXT, marginTop: 4, marginBottom: 12 }}>
+                  No academic calendar uploaded yet. Select "Academic Calendar" above to upload.
+                </Text>
+              ) : (
+                <View style={{ marginBottom: 16 }}>
+                  {calendarOverview.Events.map((ev) => (
+                    <View key={ev.CalendarId} style={styles.overrideListRow}>
+                      <View style={{ flex: 1 }}>
+                        <Text style={{ fontSize: 12.5, fontWeight: 'bold', color: BLACK_TEXT }}>
+                          {ev.Title} ({ev.EventType})
+                        </Text>
+                        <Text style={{ fontSize: 11.5, color: GRAY_TEXT }}>
+                          {ev.StartDate === ev.EndDate ? ev.StartDate : `${ev.StartDate} to ${ev.EndDate}`}
+                        </Text>
+                      </View>
+                    </View>
+                  ))}
+                </View>
+              )}
             </ScrollView>
           </View>
         </View>
@@ -1026,5 +1232,72 @@ const styles = StyleSheet.create({
     fontSize: 13.5,
     fontWeight: "bold",
     color: WHITE,
+  },
+  calendarManageBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: "#f0fdf4",
+    borderWidth: 1.5,
+    borderColor: GREEN_DARK,
+    borderRadius: 10,
+    paddingVertical: 12,
+    marginTop: 12,
+  },
+  calendarManageBtnText: {
+    fontSize: 14,
+    fontWeight: "bold",
+    color: GREEN_DARK,
+  },
+  modeChip: {
+    flex: 1,
+    paddingVertical: 9,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: "#d1d5db",
+    alignItems: "center",
+    backgroundColor: "#f9fafb",
+  },
+  modeChipActive: {
+    backgroundColor: GREEN_DARK,
+    borderColor: GREEN_DARK,
+  },
+  modeChipText: {
+    fontSize: 12.5,
+    fontWeight: "600",
+    color: "#374151",
+  },
+  modeChipTextActive: {
+    color: WHITE,
+  },
+  dayChip: {
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: "#d1d5db",
+    backgroundColor: "#f9fafb",
+  },
+  dayChipActive: {
+    backgroundColor: GREEN_DARK,
+    borderColor: GREEN_DARK,
+  },
+  dayChipText: {
+    fontSize: 12,
+    fontWeight: "600",
+    color: "#374151",
+  },
+  dayChipTextActive: {
+    color: WHITE,
+  },
+  overrideListRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    backgroundColor: "#f9fafb",
+    borderWidth: 1,
+    borderColor: "#e5e7eb",
+    borderRadius: 8,
+    padding: 10,
+    marginTop: 6,
   },
 });

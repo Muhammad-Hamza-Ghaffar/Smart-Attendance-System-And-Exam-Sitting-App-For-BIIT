@@ -21,6 +21,13 @@ import Feather from 'react-native-vector-icons/Feather';
 import Ionicons from 'react-native-vector-icons/Ionicons';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 import { getSessionUser, sortTimetableByTime, getTodayDateString } from '../services/api';
+import {
+    getSlotCategory,
+    canSwapSlot,
+    isValidSwapPair,
+    filterEligibleSwapSlots,
+    filterTeacherTimetable,
+} from '../utils/timetableRules';
 
 const DEFAULT_SAMPLE_TEACHERS = [
     { TeacherId: 101, TeacherName: "Dr. Ali Hassan", Initials: "AH", Subject: "Algorithms", Section: "BSCS-6A", Time: "8:00 - 9:30", Room: "LT-2", SecId: 10 },
@@ -114,7 +121,9 @@ const getRecentDateForWeekday = (targetDay) => {
 };
 
 const TimetableCard = ({ item, dayName, onMark, onView, onSwap, onCancel }) => {
-    const isLab = (item.SlotType === "Lab") || (item.Room && item.Room.toLowerCase().includes("lab"));
+    const slotCategory = getSlotCategory(item);
+    const isLab = slotCategory === 'lab';
+    const isOnline = slotCategory === 'online';
     const isCombine = item.IsCombineTeachers || (item.TeacherName && (item.TeacherName.includes("&") || item.TeacherName.includes(",")));
 
     return (
@@ -132,8 +141,13 @@ const TimetableCard = ({ item, dayName, onMark, onView, onSwap, onCancel }) => {
             <Text style={styles.subjectText}>{item.Subject}</Text>
 
             <View style={styles.sectionBadgeRow}>
-                <Text style={styles.sectionText}>{item.Section}{item.SlotLabel ? ` • ${item.SlotLabel}` : ""}</Text>
-                {isCombine ? (
+                <Text style={styles.sectionText}>{item.Section}</Text>
+                {isOnline ? (
+                    <View style={styles.onlineBadge}>
+                        <Ionicons name="laptop-outline" size={11} color="#1d4ed8" style={{ marginRight: 3 }} />
+                        <Text style={styles.onlineBadgeText}>Online</Text>
+                    </View>
+                ) : isCombine ? (
                     <View style={styles.combineBadge}>
                         <Ionicons name="people" size={12} color="#047857" style={{ marginRight: 4 }} />
                         <Text style={styles.combineBadgeText}>
@@ -177,8 +191,9 @@ const TimetableCard = ({ item, dayName, onMark, onView, onSwap, onCancel }) => {
                 </TouchableOpacity>
 
                 <TouchableOpacity 
-                    style={styles.swapBtn} 
-                    activeOpacity={0.8}
+                    style={[styles.swapBtn, isOnline && styles.swapBtnDisabled]} 
+                    activeOpacity={isOnline ? 1 : 0.8}
+                    disabled={isOnline}
                     onPress={() => onSwap(item, dayName)}
                 >
                     <MaterialCommunityIcons name="swap-horizontal" color="#fff" size={16} />
@@ -238,7 +253,8 @@ const TeacherScreen4_WeekTimetable = ({ route, navigation }) => {
             const { fetchApi } = require('../services/api');
             
             const teacherId = user.id || user.Tid || activeTeacherId || 1;
-            const data = await fetchApi(`/api/teacher/${teacherId}/timetable`);
+            const rawData = await fetchApi(`/api/teacher/${teacherId}/timetable`);
+            const data = filterTeacherTimetable(Array.isArray(rawData) ? rawData : [], user, teacherId);
             const daysOrder = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
             const grouped = {};
             data.forEach(item => {
@@ -306,6 +322,11 @@ const TeacherScreen4_WeekTimetable = ({ route, navigation }) => {
 
     // ── Open Swap Modal ──
     const handleOpenSwapModal = async (item, dayName) => {
+        if (!canSwapSlot(item)) {
+            Alert.alert("Swap Not Allowed", "Online classes cannot be swapped.");
+            return;
+        }
+
         setSelectedSwapItem(item);
         setSelectedTeacher(null);
         setSwapDatePickerOpen(false);
@@ -318,8 +339,8 @@ const TeacherScreen4_WeekTimetable = ({ route, navigation }) => {
 
         try {
             const { fetchApi } = require('../services/api');
-            const rawData = await fetchApi(`/api/teacher/swap/eligible-teachers?secId=${item.SecId}&requesterId=${activeTeacherId}`);
-            const rawSlots = Array.isArray(rawData) ? rawData : [];
+            const rawData = await fetchApi(`/api/teacher/swap/eligible-teachers?secId=${item.SecId}&requesterId=${activeTeacherId}&timetableId=${item.Id || 0}`);
+            const rawSlots = filterEligibleSwapSlots(item, Array.isArray(rawData) ? rawData : []);
             const slots = rawSlots.map((s, idx) => ({
                 ...s,
                 slotKey: `swap_slot_${s.TimetableId || 0}_${s.TeacherId || 0}_${idx}`
@@ -362,6 +383,13 @@ const TeacherScreen4_WeekTimetable = ({ route, navigation }) => {
 
     const handleSendSwapRequest = async () => {
         if (!selectedTeacher || !selectedSwapItem || !selectedSwapDate) return;
+        if (!isValidSwapPair(selectedSwapItem, selectedTeacher)) {
+            Alert.alert(
+                "Invalid Swap",
+                "Lab classes can only be swapped with Lab classes, LT classes can only be swapped with LT classes, and Online classes cannot be swapped."
+            );
+            return;
+        }
 
         try {
             setSubmittingSwap(true);
@@ -373,6 +401,8 @@ const TeacherScreen4_WeekTimetable = ({ route, navigation }) => {
                     TargetTid: selectedTeacher.TeacherId,
                     SecId: selectedSwapItem.SecId,
                     TargetSecId: selectedTeacher.SecId,
+                    TimetableId: selectedSwapItem.Id,
+                    TargetTimetableId: selectedTeacher.TimetableId,
                     SwapDate: selectedSwapDate.value
                 })
             });
@@ -634,8 +664,8 @@ const TeacherScreen4_WeekTimetable = ({ route, navigation }) => {
                                     <MaterialCommunityIcons name="calendar-clock" size={32} color="#9ca3af" />
                                     <Text style={{ marginTop: 8, fontSize: 13, color: '#6b7280', textAlign: 'center', fontWeight: '500' }}>
                                         {dateOptions.length === 0
-                                            ? `No other teachers found teaching ${selectedSwapItem?.Section} to swap with.`
-                                            : `No classes found for other teachers on ${selectedSwapDate?.day || "this day"}.`}
+                                            ? `No eligible ${getSlotCategory(selectedSwapItem) === 'lab' ? 'Lab' : 'LT'} classes found for ${selectedSwapItem?.Section} to swap with.`
+                                            : `No matching ${getSlotCategory(selectedSwapItem) === 'lab' ? 'Lab' : 'LT'} classes found for other teachers on ${selectedSwapDate?.day || "this day"}.`}
                                     </Text>
                                 </View>
                             ) : (
@@ -814,7 +844,10 @@ const styles = StyleSheet.create({
     viewBtn: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', backgroundColor: '#fff', borderRadius: 25, paddingVertical: 10, borderWidth: 1.5, borderColor: '#176734' },
     viewBtnText: { marginLeft: 4, color: '#176734', fontWeight: 'bold', fontSize: 13 },
     swapBtn: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', backgroundColor: '#176734', borderRadius: 25, paddingVertical: 10 },
+    swapBtnDisabled: { backgroundColor: '#9ca3af', opacity: 0.6 },
     swapBtnText: { marginLeft: 4, color: '#fff', fontWeight: 'bold', fontSize: 13 },
+    onlineBadge: { flexDirection: 'row', alignItems: 'center', backgroundColor: '#eff6ff', paddingHorizontal: 8, paddingVertical: 3, borderRadius: 8, borderWidth: 1, borderColor: '#bfdbfe' },
+    onlineBadgeText: { fontSize: 11, fontWeight: 'bold', color: '#1d4ed8' },
     cancelBtn: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', backgroundColor: '#dc2626', borderRadius: 25, paddingVertical: 10 },
     cancelBtnText: { marginLeft: 4, color: '#fff', fontWeight: 'bold', fontSize: 13 },
 

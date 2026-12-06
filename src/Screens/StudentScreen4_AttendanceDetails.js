@@ -573,18 +573,22 @@ const styles = StyleSheet.create({
   },
   sessionTextRow: {
     flexDirection: "row",
+    flexWrap: "wrap",
     alignItems: "center",
     flex: 1,
+    flexShrink: 1,
+    marginRight: 10,
   },
-  sessionDate: { fontSize: 14, fontWeight: "bold", color: "#374151" },
-  sessionDot: { color: "#9ca3af", marginHorizontal: 4, fontSize: 16 },
-  sessionRole: { fontSize: 13, color: "#0e7245", fontWeight: "600" },
+  sessionDate: { fontSize: 13.5, fontWeight: "bold", color: "#374151" },
+  sessionDot: { color: "#9ca3af", marginHorizontal: 1, fontSize: 14 },
+  sessionRole: { fontSize: 12.5, color: "#0e7245", fontWeight: "600" },
   sessionTeacher: { fontSize: 12, color: "#6b7280", fontStyle: "italic" },
 
   sessionRight: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 15,
+    flexShrink: 0,
+    gap: 8,
   },
   recheckBtn: {
     backgroundColor: "#e0e7ff",

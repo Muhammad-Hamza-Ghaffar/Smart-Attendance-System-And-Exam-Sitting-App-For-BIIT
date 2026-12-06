@@ -21,6 +21,13 @@ import Feather from 'react-native-vector-icons/Feather';
 import Ionicons from 'react-native-vector-icons/Ionicons';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 import { setSessionUser, getSessionUser, sortTimetableByTime, parseTimeToMinutes, getTodayDateString, getTodayDayName } from '../services/api';
+import {
+    getSlotCategory,
+    canSwapSlot,
+    isValidSwapPair,
+    filterEligibleSwapSlots,
+    filterTeacherTimetable,
+} from '../utils/timetableRules';
 
 // Helper: Check if current time is past the class END time
 // Returns true if class time has expired (teacher cannot mark attendance)
@@ -121,7 +128,9 @@ const ClassCard = ({ item, onMarkAttendance, onViewAttendance, onSwapClass, onCa
     // Check if today's class time has expired — teacher cannot mark attendance after class ends
     const timeExpired = isClassTimeExpired(item.Time);
     const canMarkAttendance = item.Active && !timeExpired;
-    const isLab = (item.SlotType === "Lab") || (item.Room && item.Room.toLowerCase().includes("lab"));
+    const slotCategory = getSlotCategory(item);
+    const isLab = slotCategory === 'lab';
+    const isOnline = slotCategory === 'online';
     const isCombine = item.IsCombineTeachers || (item.TeacherName && (item.TeacherName.includes("&") || item.TeacherName.includes(",")));
 
     return (
@@ -139,8 +148,13 @@ const ClassCard = ({ item, onMarkAttendance, onViewAttendance, onSwapClass, onCa
             <Text style={styles.subjectText}>{item.Subject}</Text>
 
             <View style={styles.sectionBadgeRow}>
-                <Text style={styles.sectionText}>{item.Section}{item.SlotLabel ? ` • ${item.SlotLabel}` : ""}</Text>
-                {isCombine ? (
+                <Text style={styles.sectionText}>{item.Section}</Text>
+                {isOnline ? (
+                    <View style={styles.onlineBadge}>
+                        <Ionicons name="laptop-outline" size={11} color="#1d4ed8" style={{ marginRight: 3 }} />
+                        <Text style={styles.onlineBadgeText}>Online</Text>
+                    </View>
+                ) : isCombine ? (
                     <View style={styles.combineBadge}>
                         <Ionicons name="people" size={12} color="#047857" style={{ marginRight: 4 }} />
                         <Text style={styles.combineBadgeText}>
@@ -200,7 +214,12 @@ const ClassCard = ({ item, onMarkAttendance, onViewAttendance, onSwapClass, onCa
                     <Text style={styles.viewBtnText}>View</Text>
                 </TouchableOpacity>
 
-                <TouchableOpacity style={styles.swapBtn} activeOpacity={0.8} onPress={() => onSwapClass(item)}>
+                <TouchableOpacity
+                    style={[styles.swapBtn, isOnline && styles.swapBtnDisabled]}
+                    activeOpacity={isOnline ? 1 : 0.8}
+                    disabled={isOnline}
+                    onPress={() => onSwapClass(item)}
+                >
                     <MaterialCommunityIcons name="swap-horizontal" color="#fff" size={18} />
                     <Text style={styles.swapBtnText}>Swap</Text>
                 </TouchableOpacity>
@@ -232,6 +251,7 @@ const TeacherMainScreen = ({ route, navigation }) => {
     const [selectedView, setSelectedView] = useState('Today');
     const [timetableData, setTimetableData] = useState([]);
     const [fullTimetable, setFullTimetable] = useState([]);
+    const [dayStatus, setDayStatus] = useState(null);
     const [loading, setLoading] = useState(true);
     const [notifCount, setNotifCount] = useState(0);
 
@@ -266,11 +286,17 @@ const TeacherMainScreen = ({ route, navigation }) => {
             setLoading(true);
             const { fetchApi } = require('../services/api');
 
-            // Fetch all classes for the teacher
-            const data = await fetchApi(`/api/teacher/${teacherId}/timetable`);
-            const safeData = Array.isArray(data) ? data : [];
+            // Fetch all classes for the teacher + today's calendar/override status
+            const todayStr = getTodayDateString();
+            const [data, statusRes] = await Promise.all([
+                fetchApi(`/api/teacher/${teacherId}/timetable`),
+                fetchApi(`/api/calendar/day-status?date=${encodeURIComponent(todayStr)}`).catch(() => null),
+            ]);
+            setDayStatus(statusRes);
+
+            const safeData = filterTeacherTimetable(Array.isArray(data) ? data : [], effUser, teacherId);
             setFullTimetable(safeData);
-            filterClasses(safeData, selectedView || 'Today');
+            filterClasses(safeData, selectedView || 'Today', statusRes);
 
             // Fetch notification count
             const countRes = await fetchApi(`/api/teacher/${teacherId}/pending-count`);
@@ -288,16 +314,20 @@ const TeacherMainScreen = ({ route, navigation }) => {
         }, [fetchData])
     );
 
-    const filterClasses = (data, view) => {
+    const filterClasses = (data, view, statusOverride = dayStatus) => {
         if (!Array.isArray(data)) {
             setTimetableData([]);
             return;
         }
 
         if (view === 'Today') {
-            const currentDay = getTodayDayName().trim().toLowerCase();
+            if (statusOverride?.IsHoliday) {
+                setTimetableData([]);
+                return;
+            }
+            const effectiveDay = (statusOverride?.EffectiveDayName || getTodayDayName()).trim().toLowerCase();
             const todaysClasses = data.filter(item =>
-                item.Day && item.Day.trim().toLowerCase() === currentDay
+                item.Day && item.Day.trim().toLowerCase() === effectiveDay
             );
 
             // ⏰ TIME-WISE CHRONOLOGICAL SORTING (Earliest morning class first)
@@ -331,6 +361,11 @@ const TeacherMainScreen = ({ route, navigation }) => {
     };
 
     const handleOpenSwapModal = async (item) => {
+        if (!canSwapSlot(item)) {
+            Alert.alert("Swap Not Allowed", "Online classes cannot be swapped.");
+            return;
+        }
+
         setSelectedSwapItem(item);
         setSelectedTeacher(null);
         setDatePickerOpen(false);
@@ -343,8 +378,8 @@ const TeacherMainScreen = ({ route, navigation }) => {
 
         try {
             const { fetchApi } = require('../services/api');
-            const rawData = await fetchApi(`/api/teacher/swap/eligible-teachers?secId=${item.SecId}&requesterId=${activeTeacherId}`);
-            const rawSlots = Array.isArray(rawData) ? rawData : [];
+            const rawData = await fetchApi(`/api/teacher/swap/eligible-teachers?secId=${item.SecId}&requesterId=${activeTeacherId}&timetableId=${item.Id || 0}`);
+            const rawSlots = filterEligibleSwapSlots(item, Array.isArray(rawData) ? rawData : []);
             const slots = rawSlots.map((s, idx) => ({
                 ...s,
                 slotKey: `swap_slot_${s.TimetableId || 0}_${s.TeacherId || 0}_${idx}`
@@ -387,6 +422,13 @@ const TeacherMainScreen = ({ route, navigation }) => {
 
     const handleSendSwapRequest = async () => {
         if (!selectedTeacher || !selectedSwapItem || !selectedDateObj) return;
+        if (!isValidSwapPair(selectedSwapItem, selectedTeacher)) {
+            Alert.alert(
+                "Invalid Swap",
+                "Lab classes can only be swapped with Lab classes, LT classes can only be swapped with LT classes, and Online classes cannot be swapped."
+            );
+            return;
+        }
 
         try {
             setSubmittingSwap(true);
@@ -398,6 +440,8 @@ const TeacherMainScreen = ({ route, navigation }) => {
                     TargetTid: selectedTeacher.TeacherId,
                     SecId: selectedSwapItem.SecId,
                     TargetSecId: selectedTeacher.SecId,
+                    TimetableId: selectedSwapItem.Id,
+                    TargetTimetableId: selectedTeacher.TimetableId,
                     SwapDate: selectedDateObj.value
                 })
             });
@@ -586,12 +630,40 @@ const TeacherMainScreen = ({ route, navigation }) => {
                 )}
 
                 <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ paddingBottom: 40 }}>
+                    {selectedView === 'Today' && dayStatus && dayStatus.StatusType !== 'Normal' && (
+                        <View style={[
+                            styles.calendarBanner,
+                            dayStatus.IsHoliday ? styles.calendarBannerHoliday : styles.calendarBannerOverride
+                        ]}>
+                            <MaterialCommunityIcons
+                                name={dayStatus.IsHoliday ? "calendar-remove" : "calendar-sync"}
+                                size={20}
+                                color={dayStatus.IsHoliday ? "#991b1b" : "#166534"}
+                                style={{ marginRight: 10 }}
+                            />
+                            <View style={{ flex: 1 }}>
+                                <Text style={[styles.calendarBannerTitle, { color: dayStatus.IsHoliday ? "#991b1b" : "#166534" }]}>
+                                    {dayStatus.Title || dayStatus.StatusType}
+                                </Text>
+                                {!!dayStatus.Message && (
+                                    <Text style={[styles.calendarBannerSub, { color: dayStatus.IsHoliday ? "#b91c1c" : "#15803d" }]}>
+                                        {dayStatus.Message}
+                                    </Text>
+                                )}
+                            </View>
+                        </View>
+                    )}
+
                     {loading ? (
                         <ActivityIndicator size="large" color="#176734" style={{ marginTop: 40 }} />
                     ) : timetableData.length === 0 ? (
                         <View style={styles.emptyContainer}>
                             <Feather name="calendar" size={48} color="#d1d5db" />
-                            <Text style={styles.emptyText}>No classes {selectedView.toLowerCase()}.</Text>
+                            <Text style={styles.emptyText}>
+                                {selectedView === 'Today' && dayStatus?.IsHoliday
+                                    ? (dayStatus.Title || "Today is a Holiday.")
+                                    : `No classes ${selectedView.toLowerCase()}.`}
+                            </Text>
                         </View>
                     ) : (
                         timetableData.map((item, i) => (
@@ -717,8 +789,8 @@ const TeacherMainScreen = ({ route, navigation }) => {
                                     <MaterialCommunityIcons name="calendar-clock" size={32} color="#9ca3af" />
                                     <Text style={{ marginTop: 8, fontSize: 13, color: '#6b7280', textAlign: 'center', fontWeight: '500' }}>
                                         {dateOptions.length === 0
-                                            ? `No other teachers found teaching ${selectedSwapItem?.Section} to swap with.`
-                                            : `No classes found for other teachers on ${selectedDateObj?.day || "this day"}.`}
+                                            ? `No eligible ${getSlotCategory(selectedSwapItem) === 'lab' ? 'Lab' : 'LT'} classes found for ${selectedSwapItem?.Section} to swap with.`
+                                            : `No matching ${getSlotCategory(selectedSwapItem) === 'lab' ? 'Lab' : 'LT'} classes found for other teachers on ${selectedDateObj?.day || "this day"}.`}
                                     </Text>
                                 </View>
                             ) : (
@@ -908,12 +980,20 @@ const styles = StyleSheet.create({
     viewBtn: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', backgroundColor: '#fff', borderRadius: 25, paddingVertical: 10, borderWidth: 1, borderColor: '#176734' },
     viewBtnText: { marginLeft: 4, color: '#176734', fontWeight: 'bold' },
     swapBtn: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', backgroundColor: '#176734', borderRadius: 25, paddingVertical: 10 },
+    swapBtnDisabled: { backgroundColor: '#9ca3af', opacity: 0.6 },
     swapBtnText: { marginLeft: 4, color: '#fff', fontWeight: 'bold' },
+    onlineBadge: { flexDirection: 'row', alignItems: 'center', backgroundColor: '#eff6ff', paddingHorizontal: 8, paddingVertical: 3, borderRadius: 8, borderWidth: 1, borderColor: '#bfdbfe' },
+    onlineBadgeText: { fontSize: 11, fontWeight: 'bold', color: '#1d4ed8' },
     cancelBtn: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', backgroundColor: '#e53935', borderRadius: 25, paddingVertical: 10 },
     cancelBtnText: { marginLeft: 4, color: '#fff', fontWeight: 'bold' },
 
     emptyContainer: { alignItems: 'center', marginTop: 50 },
     emptyText: { color: '#9ca3af', marginTop: 10 },
+    calendarBanner: { flexDirection: 'row', alignItems: 'center', padding: 12, borderRadius: 12, marginBottom: 12, borderWidth: 1 },
+    calendarBannerHoliday: { backgroundColor: '#fef2f2', borderColor: '#fecaca' },
+    calendarBannerOverride: { backgroundColor: '#f0fdf4', borderColor: '#bbf7d0' },
+    calendarBannerTitle: { fontSize: 14, fontWeight: 'bold' },
+    calendarBannerSub: { fontSize: 12, marginTop: 2 },
 
     // ── Proper Anchored Dropdown Styles (No popup modal) ──
     dropdownAnchorWrapper: {
