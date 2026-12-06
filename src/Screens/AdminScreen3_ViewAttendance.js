@@ -10,6 +10,9 @@ import {
   StatusBar,
   ScrollView,
   Pressable,
+  TextInput,
+  ActivityIndicator,
+  Alert,
 } from "react-native";
 import MaterialCommunityIcons from "react-native-vector-icons/MaterialCommunityIcons";
 
@@ -24,24 +27,10 @@ const GRAY_TEXT = "#6b7280";
 const BLACK_TEXT = "#111827";
 
 // ─────────────────────────────────────────
-// Sample attendance overview data
+// Dropdown data defaults
 // ─────────────────────────────────────────
-const ATTENDANCE_OVERVIEW = [
-  { id: "1", name: "Ahmed Hassan", roll: "FA21-BSCS-001", percent: 85 },
-  { id: "2", name: "Fatima Khan", roll: "FA21-BSCS-002", percent: 92 },
-  { id: "3", name: "Ali Raza", roll: "FA21-BSCS-003", percent: 78 },
-  { id: "4", name: "Sara Ahmed", roll: "FA21-BSCS-004", percent: 88 },
-];
-
-// ─────────────────────────────────────────
-// Sample dropdown data
-// ─────────────────────────────────────────
-const DEFAULT_SESSIONS = ["Fall 2024", "Spring 2025", "Fall 2025", "Spring 2026"];
 const SEMESTERS = ["Semester 1", "Semester 2", "Semester 3", "Semester 4",
   "Semester 5", "Semester 6", "Semester 7", "Semester 8"];
-const SECTIONS = ["BSCS-5A", "BSCS-5B", "BSCS-3A", "BSCS-3B"];
-const COURSES = ["Data Structures", "Web Engineering", "Machine Learning",
-  "Database Systems", "Operating Systems"];
 
 // ─────────────────────────────────────────
 // ─────────────────────────────────────────
@@ -100,18 +89,26 @@ const DropdownPicker = ({ label, placeholder, options, value, onChange, disabled
       {/* Options list */}
       {open && (
         <View style={styles.optionsList}>
-          {options.map((option, index) => (
-            <TouchableOpacity
-              key={index}
-              style={styles.optionItem}
-              onPress={() => {
-                onChange(option);
-                setOpen(false);
-              }}
-            >
-              <Text style={styles.optionText}>{option}</Text>
-            </TouchableOpacity>
-          ))}
+          <ScrollView style={{ maxHeight: 220 }} nestedScrollEnabled>
+            {options.length === 0 ? (
+              <View style={styles.optionItem}>
+                <Text style={[styles.optionText, { color: GRAY_TEXT }]}>No options available</Text>
+              </View>
+            ) : (
+              options.map((option, index) => (
+                <TouchableOpacity
+                  key={index}
+                  style={styles.optionItem}
+                  onPress={() => {
+                    onChange(option);
+                    setOpen(false);
+                  }}
+                >
+                  <Text style={styles.optionText}>{option}</Text>
+                </TouchableOpacity>
+              ))
+            )}
+          </ScrollView>
         </View>
       )}
     </View>
@@ -123,8 +120,9 @@ const DropdownPicker = ({ label, placeholder, options, value, onChange, disabled
 // ─────────────────────────────────────────
 const AdminScreen3_ViewAttendance = ({ navigation }) => {
   const [menuOpen, setMenuOpen] = useState(false);
-  const [sessionsList, setSessionsList] = useState(DEFAULT_SESSIONS);
-  const [coursesList, setCoursesList] = useState(COURSES);
+  const [sessionsList, setSessionsList] = useState([]);
+  const [sectionsList, setSectionsList] = useState([]);
+  const [coursesList, setCoursesList] = useState([]);
 
   // Dropdown selections
   const [selectedSession, setSelectedSession] = useState(null);
@@ -132,31 +130,108 @@ const AdminScreen3_ViewAttendance = ({ navigation }) => {
   const [selectedSection, setSelectedSection] = useState(null);
   const [selectedCourse, setSelectedCourse] = useState(null);
 
+  // Required Attendance Threshold State
+  const [minPercentage, setMinPercentage] = useState(75);
+  const [thresholdInput, setThresholdInput] = useState("75");
+  const [savingThreshold, setSavingThreshold] = useState(false);
+
+  // Attendance Overview State
+  const [studentsList, setStudentsList] = useState([]);
+  const [loadingAttendance, setLoadingAttendance] = useState(false);
+  const [hasSearched, setHasSearched] = useState(false);
+
   useEffect(() => {
-    fetchSessions();
-    fetchCourses();
+    fetchThreshold();
+    fetchFilters();
   }, []);
 
-  const fetchSessions = async () => {
+  useEffect(() => {
+    fetchFilters(selectedSession, selectedSemester, selectedSection);
+  }, [selectedSession, selectedSemester, selectedSection]);
+
+  const fetchThreshold = async () => {
     try {
-      const res = await fetchApi('/api/sessions');
-      if (Array.isArray(res) && res.length > 0) {
-        setSessionsList(res.map(s => s.SessionName || s.session_name));
+      const res = await fetchApi('/api/settings/attendance-threshold');
+      if (res && typeof res.minPercentage === 'number') {
+        setMinPercentage(res.minPercentage);
+        setThresholdInput(String(res.minPercentage));
       }
     } catch (err) {
-      console.log("Error fetching sessions:", err);
+      console.log("Error fetching attendance threshold:", err);
     }
   };
 
-  const fetchCourses = async () => {
+  const handleSaveThreshold = async () => {
+    const parsed = parseInt(thresholdInput, 10);
+    if (isNaN(parsed) || parsed < 1 || parsed > 100) {
+      Alert.alert("Invalid Percentage", "Please enter a whole number between 1 and 100.");
+      return;
+    }
     try {
-      const res = await fetchApi('/api/courses');
-      if (Array.isArray(res) && res.length > 0) {
-        const names = res.map(c => c.course_name).filter(Boolean);
-        if (names.length > 0) setCoursesList(names);
+      setSavingThreshold(true);
+      const res = await fetchApi('/api/admin/settings/attendance-threshold', {
+        method: 'POST',
+        body: JSON.stringify({ minPercentage: parsed }),
+      });
+      const updatedPct = res?.minPercentage ?? parsed;
+      setMinPercentage(updatedPct);
+      setThresholdInput(String(updatedPct));
+      // Re-evaluate currently displayed students against the new threshold
+      setStudentsList(prev => prev.map(st => ({
+        ...st,
+        isBelowThreshold: st.percent < updatedPct,
+      })));
+      Alert.alert("Updated", `Mandatory attendance percentage set to ${updatedPct}%.`);
+    } catch (err) {
+      Alert.alert("Error", err.message || "Failed to update percentage.");
+    } finally {
+      setSavingThreshold(false);
+    }
+  };
+
+  const fetchFilters = async (sess = null, sem = null, sec = null) => {
+    try {
+      const params = [];
+      if (sess) params.push(`sessionName=${encodeURIComponent(sess)}`);
+      if (sem) params.push(`semester=${encodeURIComponent(sem)}`);
+      if (sec) params.push(`sectionName=${encodeURIComponent(sec)}`);
+      const url = `/api/admin/attendance/filters${params.length ? '?' + params.join('&') : ''}`;
+      const res = await fetchApi(url);
+      if (res) {
+        if (Array.isArray(res.sessions)) setSessionsList(res.sessions);
+        if (Array.isArray(res.sections)) setSectionsList(res.sections);
+        if (Array.isArray(res.courses)) setCoursesList(res.courses);
       }
     } catch (err) {
-      console.log("Error fetching courses:", err);
+      console.log("Error fetching attendance filters:", err);
+    }
+  };
+
+  const handleViewAttendance = async () => {
+    try {
+      const params = [];
+      if (selectedSession) params.push(`sessionName=${encodeURIComponent(selectedSession)}`);
+      if (selectedSemester) params.push(`semester=${encodeURIComponent(selectedSemester)}`);
+      if (selectedSection) params.push(`sectionName=${encodeURIComponent(selectedSection)}`);
+      if (selectedCourse) params.push(`courseName=${encodeURIComponent(selectedCourse)}`);
+
+      setLoadingAttendance(true);
+      setHasSearched(true);
+      const url = `/api/admin/attendance/overview${params.length ? '?' + params.join('&') : ''}`;
+      const res = await fetchApi(url);
+      if (res) {
+        if (typeof res.minPercentage === 'number') {
+          setMinPercentage(res.minPercentage);
+          setThresholdInput(String(res.minPercentage));
+        }
+        setStudentsList(Array.isArray(res.students) ? res.students : []);
+      } else {
+        setStudentsList([]);
+      }
+    } catch (err) {
+      Alert.alert("Error", err.message || "Failed to load attendance records.");
+    } finally {
+      setLoadingAttendance(false);
     }
   };
 
@@ -186,7 +261,7 @@ const AdminScreen3_ViewAttendance = ({ navigation }) => {
               {/* Bell Icon */}
               <TouchableOpacity
                 style={{ padding: 8, backgroundColor: "rgba(255,255,255,0.2)", borderRadius: 20 }}
-                onPress={() => navigation.navigate("AdminScreen4_DeleteData")}
+                onPress={() => navigation.navigate("AdminNotificationScreen")}
               >
                 <MCIcon name="bell-outline" size={24} color={WHITE} />
               </TouchableOpacity>
@@ -237,6 +312,60 @@ const AdminScreen3_ViewAttendance = ({ navigation }) => {
             <Text style={styles.pageTitle}>Admin Dashboard</Text>
             <Text style={styles.sectionTitle}>View Student Attendance</Text>
 
+            {/* ── Required Attendance Threshold Card ── */}
+            <View style={styles.thresholdCard}>
+              <View style={styles.thresholdHeader}>
+                <MCIcon name="percent-outline" size={20} color={GREEN_DARK} style={{ marginRight: 8 }} />
+                <Text style={styles.thresholdTitle}>Required Attendance Percentage</Text>
+              </View>
+              <Text style={styles.thresholdSub}>
+                Current mandatory minimum: <Text style={{ fontWeight: '700', color: GREEN_DARK }}>{minPercentage}%</Text>
+              </Text>
+              <View style={styles.presetRow}>
+                {[60, 65, 70, 75].map((val) => (
+                  <TouchableOpacity
+                    key={val}
+                    style={[
+                      styles.presetChip,
+                      parseInt(thresholdInput, 10) === val && styles.presetChipActive,
+                    ]}
+                    onPress={() => setThresholdInput(String(val))}
+                  >
+                    <Text
+                      style={[
+                        styles.presetChipText,
+                        parseInt(thresholdInput, 10) === val && styles.presetChipTextActive,
+                      ]}
+                    >
+                      {val}%
+                    </Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
+              <View style={styles.thresholdInputRow}>
+                <TextInput
+                  style={styles.thresholdInput}
+                  keyboardType="numeric"
+                  maxLength={3}
+                  value={thresholdInput}
+                  onChangeText={setThresholdInput}
+                  placeholder="75"
+                  placeholderTextColor={GRAY_TEXT}
+                />
+                <TouchableOpacity
+                  style={styles.saveThresholdBtn}
+                  onPress={handleSaveThreshold}
+                  disabled={savingThreshold}
+                >
+                  {savingThreshold ? (
+                    <ActivityIndicator size="small" color={WHITE} />
+                  ) : (
+                    <Text style={styles.saveThresholdBtnText}>Save %</Text>
+                  )}
+                </TouchableOpacity>
+              </View>
+            </View>
+
             {/* ── Content Box with dropdowns ── */}
             <View style={styles.contentBox}>
 
@@ -245,7 +374,11 @@ const AdminScreen3_ViewAttendance = ({ navigation }) => {
                 placeholder="Choose a session"
                 options={sessionsList}
                 value={selectedSession}
-                onChange={setSelectedSession}
+                onChange={(val) => {
+                  setSelectedSession(val);
+                  setSelectedSection(null);
+                  setSelectedCourse(null);
+                }}
               />
 
               <DropdownPicker
@@ -256,15 +389,19 @@ const AdminScreen3_ViewAttendance = ({ navigation }) => {
                 onChange={(val) => {
                   setSelectedSemester(val);
                   setSelectedSection(null); // reset section when semester changes
+                  setSelectedCourse(null);
                 }}
               />
 
               <DropdownPicker
                 label="Select Section"
                 placeholder={sectionEnabled ? "Choose a section" : "Select semester first"}
-                options={SECTIONS}
+                options={sectionsList}
                 value={selectedSection}
-                onChange={setSelectedSection}
+                onChange={(val) => {
+                  setSelectedSection(val);
+                  setSelectedCourse(null);
+                }}
                 disabled={!sectionEnabled}
               />
 
@@ -277,7 +414,7 @@ const AdminScreen3_ViewAttendance = ({ navigation }) => {
               />
 
               {/* ── View Attendance Records Button ── */}
-              <TouchableOpacity style={styles.viewButton}>
+              <TouchableOpacity style={styles.viewButton} onPress={handleViewAttendance}>
                 <MCIcon name="eye-outline" size={18} color={WHITE} style={{ marginRight: 8 }} />
                 <Text style={styles.viewButtonText}>View Attendance Records</Text>
               </TouchableOpacity>
@@ -285,30 +422,44 @@ const AdminScreen3_ViewAttendance = ({ navigation }) => {
             </View>
 
             {/* ── Attendance Overview Card ── */}
-            <View style={styles.overviewCard}>
+            {loadingAttendance && (
+              <View style={{ paddingVertical: 24, alignItems: "center" }}>
+                <ActivityIndicator size="large" color={GREEN_MID} />
+                <Text style={{ marginTop: 8, color: GRAY_TEXT }}>Loading attendance records...</Text>
+              </View>
+            )}
 
-              {/* Card title */}
-              <Text style={styles.overviewTitle}>Attendance Overview</Text>
-
-              {/* One row per student */}
-              {ATTENDANCE_OVERVIEW.map((student) => (
-                <View key={student.id} style={styles.overviewRow}>
-
-                  {/* Name + Roll */}
-                  <View>
-                    <Text style={styles.overviewName}>{student.name}</Text>
-                    <Text style={styles.overviewRoll}>{student.roll}</Text>
-                  </View>
-
-                  {/* Percentage badge */}
-                  <View style={styles.percentBadge}>
-                    <Text style={styles.percentBadgeText}>{student.percent}%</Text>
-                  </View>
-
+            {!loadingAttendance && hasSearched && (
+              <View style={styles.overviewCard}>
+                <View style={styles.overviewHeaderRow}>
+                  <Text style={styles.overviewTitle}>Attendance Overview</Text>
+                  <Text style={styles.overviewCount}>{studentsList.length} Students</Text>
                 </View>
-              ))}
 
-            </View>
+                {studentsList.length === 0 ? (
+                  <Text style={{ color: GRAY_TEXT, textAlign: 'center', paddingVertical: 16 }}>
+                    No attendance records found for the selected filter.
+                  </Text>
+                ) : (
+                  studentsList.map((student) => {
+                    const isLow = student.percent < minPercentage;
+                    return (
+                      <View key={student.id} style={styles.overviewRow}>
+                        <View style={{ flex: 1, marginRight: 10 }}>
+                          <Text style={styles.overviewName}>{student.name}</Text>
+                          <Text style={styles.overviewRoll}>
+                            {student.roll} {student.section ? `• ${student.section}` : ''} • {student.attended}/{student.total} classes
+                          </Text>
+                        </View>
+                        <View style={[styles.percentBadge, isLow && styles.percentBadgeLow]}>
+                          <Text style={styles.percentBadgeText}>{student.percent}%</Text>
+                        </View>
+                      </View>
+                    );
+                  })
+                )}
+              </View>
+            )}
 
           </View>
         </View>
@@ -531,16 +682,111 @@ const styles = StyleSheet.create({
     marginTop: 2,
   },
 
-  // Green percentage badge
+  // Green / Red percentage badge
   percentBadge: {
     backgroundColor: GREEN_MID,
     borderRadius: 8,
-    paddingHorizontal: 16,
+    paddingHorizontal: 14,
     paddingVertical: 8,
+  },
+  percentBadgeLow: {
+    backgroundColor: "#dc2626",
   },
   percentBadgeText: {
     color: WHITE,
     fontSize: 15,
+    fontWeight: "700",
+  },
+  overviewHeaderRow: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+    marginBottom: 12,
+  },
+  overviewCount: {
+    fontSize: 12,
+    fontWeight: "600",
+    color: GRAY_TEXT,
+  },
+
+  // ── Threshold Card ──
+  thresholdCard: {
+    backgroundColor: "#f0fdf4",
+    borderWidth: 1,
+    borderColor: "#bbf7d0",
+    borderRadius: 12,
+    padding: 14,
+    marginBottom: 16,
+  },
+  thresholdHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    marginBottom: 4,
+  },
+  thresholdTitle: {
+    fontSize: 15,
+    fontWeight: "700",
+    color: GREEN_DARK,
+  },
+  thresholdSub: {
+    fontSize: 13,
+    color: "#374151",
+    marginBottom: 10,
+  },
+  presetRow: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: 8,
+    marginBottom: 10,
+  },
+  presetChip: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 16,
+    backgroundColor: WHITE,
+    borderWidth: 1,
+    borderColor: "#d1d5db",
+  },
+  presetChipActive: {
+    backgroundColor: GREEN_MID,
+    borderColor: GREEN_MID,
+  },
+  presetChipText: {
+    fontSize: 13,
+    fontWeight: "600",
+    color: BLACK_TEXT,
+  },
+  presetChipTextActive: {
+    color: WHITE,
+  },
+  thresholdInputRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+  },
+  thresholdInput: {
+    flex: 1,
+    backgroundColor: WHITE,
+    borderWidth: 1,
+    borderColor: "#d1d5db",
+    borderRadius: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    fontSize: 15,
+    color: BLACK_TEXT,
+    fontWeight: "600",
+  },
+  saveThresholdBtn: {
+    backgroundColor: GREEN_MID,
+    borderRadius: 8,
+    paddingHorizontal: 18,
+    paddingVertical: 10,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  saveThresholdBtnText: {
+    color: WHITE,
+    fontSize: 14,
     fontWeight: "700",
   },
 

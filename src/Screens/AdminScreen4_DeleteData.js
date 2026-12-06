@@ -132,10 +132,7 @@ const AdminScreen4_DeleteData = ({ navigation }) => {
                             {/* Notification Bell Icon */}
                             <TouchableOpacity
                                 style={styles.bellBtn}
-                                onPress={() => {
-                                    setNotifOpen(!notifOpen);
-                                    if (!notifOpen) loadNotifications();
-                                }}
+                                onPress={() => navigation.navigate("AdminNotificationScreen")}
                             >
                                 <MaterialIcons name="notifications-none" size={24} color={WHITE} />
                                 {notifications.length > 0 && (

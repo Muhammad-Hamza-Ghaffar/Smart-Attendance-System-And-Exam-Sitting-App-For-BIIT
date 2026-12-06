@@ -274,29 +274,90 @@ namespace SmartAttendance_API.Controllers
             {
                 using (var db = new AppDbContext())
                 {
-                    var list = (from a in db.Attendances
-                                join e in db.Enrollments on a.Eid equals e.Eid
-                                join s in db.Sections on e.sec_id equals s.sec_id
-                                join c in db.Courses on s.course_id equals c.course_id
-                                join tr in db.Teachers on s.Tid equals tr.Tid into gTr
-                                from tr in gTr.DefaultIfEmpty()
-                                join sn1 in db.Sessions on e.session_id equals sn1.session_id into gSn1
-                                from sn1 in gSn1.DefaultIfEmpty()
-                                join sn2 in db.Sessions on s.session_id equals sn2.session_id into gSn2
-                                from sn2 in gSn2.DefaultIfEmpty()
-                                where e.sid == id
-                                select new
-                                {
-                                    AttId = a.att_id,
-                                    Eid = a.Eid ?? 0,
-                                    Date = a.att_date,
-                                    Status = a.status,
-                                    Subject = c.course_name,
-                                    Teacher = tr != null ? tr.Name : "Faculty Member",
-                                    SecName = s.sec_name,
-                                    SessionName = sn1 != null ? sn1.session_name : (sn2 != null ? sn2.session_name : "N/A"),
-                                    SessionId = e.session_id ?? s.session_id
-                                }).ToList();
+                    var rawList = (from a in db.Attendances
+                                   join e in db.Enrollments on a.Eid equals e.Eid
+                                   join s in db.Sections on e.sec_id equals s.sec_id
+                                   join c in db.Courses on s.course_id equals c.course_id
+                                   join t in db.TimeTables on a.timetable_id equals t.timetable_id into gT
+                                   from t in gT.DefaultIfEmpty()
+                                   join trSlot in db.Teachers on t.Tid equals trSlot.Tid into gTrSlot
+                                   from trSlot in gTrSlot.DefaultIfEmpty()
+                                   join trSlotAsst in db.Teachers on t.Assistant_Tid equals trSlotAsst.Tid into gTrSlotAsst
+                                   from trSlotAsst in gTrSlotAsst.DefaultIfEmpty()
+                                   join tr in db.Teachers on s.Tid equals tr.Tid into gTr
+                                   from tr in gTr.DefaultIfEmpty()
+                                   join trAsst in db.Teachers on s.Assistant_Tid equals trAsst.Tid into gTrAsst
+                                   from trAsst in gTrAsst.DefaultIfEmpty()
+                                   join sn1 in db.Sessions on e.session_id equals sn1.session_id into gSn1
+                                   from sn1 in gSn1.DefaultIfEmpty()
+                                   join sn2 in db.Sessions on s.session_id equals sn2.session_id into gSn2
+                                   from sn2 in gSn2.DefaultIfEmpty()
+                                   where e.sid == id
+                                   select new
+                                   {
+                                       AttId = a.att_id,
+                                       Eid = a.Eid ?? 0,
+                                       Date = a.att_date,
+                                       Status = a.status,
+                                       Subject = c.course_name,
+                                       SecName = s.sec_name,
+                                       Time = t != null ? t.Time : null,
+                                       Venue = t != null ? t.venue : null,
+                                       SlotMainTeacher = trSlot != null ? trSlot.Name : null,
+                                       SlotAsstTeacher = trSlotAsst != null ? trSlotAsst.Name : null,
+                                       SecMainTeacher = tr != null ? tr.Name : null,
+                                       SecAsstTeacher = trAsst != null ? trAsst.Name : null,
+                                       SessionName = sn1 != null ? sn1.session_name : (sn2 != null ? sn2.session_name : "N/A"),
+                                       SessionId = e.session_id ?? s.session_id
+                                   }).ToList();
+
+                    var list = rawList.Select(x =>
+                    {
+                        string mainTeacher = !string.IsNullOrWhiteSpace(x.SlotMainTeacher) ? x.SlotMainTeacher.Trim() : x.SecMainTeacher?.Trim();
+                        string asstTeacher = !string.IsNullOrWhiteSpace(x.SlotAsstTeacher) ? x.SlotAsstTeacher.Trim() : x.SecAsstTeacher?.Trim();
+
+                        string teacherName;
+                        if (!string.IsNullOrWhiteSpace(mainTeacher) && !string.IsNullOrWhiteSpace(asstTeacher) &&
+                            !string.Equals(mainTeacher, asstTeacher, StringComparison.OrdinalIgnoreCase))
+                        {
+                            teacherName = $"{mainTeacher} & {asstTeacher}";
+                        }
+                        else if (!string.IsNullOrWhiteSpace(mainTeacher))
+                        {
+                            teacherName = mainTeacher;
+                        }
+                        else if (!string.IsNullOrWhiteSpace(asstTeacher))
+                        {
+                            teacherName = asstTeacher;
+                        }
+                        else
+                        {
+                            teacherName = "Faculty Member";
+                        }
+
+                        string secName = x.SecName ?? "";
+                        string venue = x.Venue ?? "";
+                        string subject = x.Subject ?? "";
+                        bool isLab = secName.IndexOf("lab", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                     venue.IndexOf("lab", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                     subject.IndexOf("lab", StringComparison.OrdinalIgnoreCase) >= 0;
+
+                        return new
+                        {
+                            x.AttId,
+                            x.Eid,
+                            x.Date,
+                            x.Status,
+                            Subject = subject,
+                            Teacher = teacherName,
+                            SecName = secName,
+                            Time = (x.Time ?? "").Trim(),
+                            Venue = venue.Trim(),
+                            SlotType = isLab ? "Lab" : "Lecture",
+                            x.SessionName,
+                            x.SessionId
+                        };
+                    }).ToList();
 
                     return Ok(list);
                 }

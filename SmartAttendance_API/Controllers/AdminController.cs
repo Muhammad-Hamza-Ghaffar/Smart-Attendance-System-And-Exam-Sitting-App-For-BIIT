@@ -997,66 +997,337 @@ namespace SmartAttendance_API.Controllers
 
                 byte[] fileData = await file.ReadAsByteArrayAsync();
                 var rows = ExcelTimetableParser.ReadTabularRows(fileData, SplitCsvLine);
-                int count = 0;
 
-                using (var db = new AppDbContext())
+                bool isUniversityGrid = rows.Any(r => r != null && r.Any(c =>
+                    !string.IsNullOrWhiteSpace(c) &&
+                    (c.IndexOf("ROW #", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                     c.Trim().Equals("Seat No", StringComparison.OrdinalIgnoreCase))));
+
+                if (!isUniversityGrid)
                 {
-                    foreach (var parts in rows.Skip(1))
+                    int count = 0;
+                    using (var db = new AppDbContext())
                     {
-                        if (parts == null || parts.Length < 4) continue;
-
-                        string paperName = parts[0].Trim(' ', '\"');
-                        string courseCode = parts[1].Trim(' ', '\"');
-                        string dateStr = parts[2].Trim(' ', '\"');
-                        string timing = parts[3].Trim(' ', '\"');
-                        string shift = parts.Length > 4 ? parts[4].Trim(' ', '\"') : "Morning";
-                        string venue = parts.Length > 5 ? parts[5].Trim(' ', '\"') : "LT-1";
-                        string venueType = parts.Length > 6 ? parts[6].Trim(' ', '\"') : (venue.StartsWith("Lab", StringComparison.OrdinalIgnoreCase) ? "Lab" : "LT");
-                        string block = parts.Length > 7 ? parts[7].Trim(' ', '\"') : "Block-A";
-                        string invigilator = parts.Length > 8 ? parts[8].Trim(' ', '\"') : "Faculty Member";
-                        string seatNo = parts.Length > 9 ? parts[9].Trim(' ', '\"') : "A-01";
-
-                        if (!DateTime.TryParse(dateStr, out DateTime examDate))
+                        foreach (var parts in rows.Skip(1))
                         {
-                            examDate = DateTime.Today;
+                            if (parts == null || parts.Length < 4) continue;
+                            string paperName = parts[0].Trim(' ', '\"');
+                            string courseCode = parts[1].Trim(' ', '\"');
+                            string dateStr = parts[2].Trim(' ', '\"');
+                            string timing = parts[3].Trim(' ', '\"');
+                            string shift = parts.Length > 4 ? parts[4].Trim(' ', '\"') : "Morning";
+                            string venue = parts.Length > 5 ? parts[5].Trim(' ', '\"') : "LT-1";
+                            string venueType = parts.Length > 6 ? parts[6].Trim(' ', '\"') : (venue.StartsWith("Lab", StringComparison.OrdinalIgnoreCase) ? "Lab" : "LT");
+                            string block = parts.Length > 7 ? parts[7].Trim(' ', '\"') : "Block-A";
+                            string invigilator = parts.Length > 8 ? parts[8].Trim(' ', '\"') : "Faculty Member";
+                            string seatNo = parts.Length > 9 ? parts[9].Trim(' ', '\"') : "A-01";
+                            if (!DateTime.TryParse(dateStr, out DateTime examDate)) examDate = DateTime.Today;
+
+                            string lowerPaper = paperName.ToLowerInvariant();
+                            var existing = db.DateSheets.FirstOrDefault(d => d.paper_name.ToLower() == lowerPaper && d.seat_no == seatNo && d.exam_date == examDate.Date);
+                            if (existing != null)
+                            {
+                                existing.course_code = courseCode;
+                                existing.timing = timing;
+                                existing.shift = shift;
+                                existing.venue = venue;
+                                existing.venue_type = venueType;
+                                existing.block = block;
+                                existing.invigilator = invigilator;
+                            }
+                            else
+                            {
+                                db.DateSheets.Add(new DateSheet
+                                {
+                                    paper_name = paperName,
+                                    course_code = courseCode,
+                                    exam_date = examDate.Date,
+                                    timing = timing,
+                                    shift = shift,
+                                    venue = venue,
+                                    venue_type = venueType,
+                                    block = block,
+                                    invigilator = invigilator,
+                                    seat_no = seatNo
+                                });
+                            }
+                            count++;
+                        }
+                        db.SaveChanges();
+                    }
+                    return Ok(new { message = $"Successfully imported {count} sitting plan entries." });
+                }
+
+                // Parse University Grid Seating Plan (multi-room, multi-row)
+                var parsedRooms = new List<(string Room, string Date, string Time, List<string> RowLabels, List<string> Sections, List<string> Codes, List<string> Courses, List<(string SeatNo, int ColIdx, string RawCell)> Seats)>();
+                string curRoom = "Room";
+                string curDate = "";
+                string curTime = "";
+
+                for (int i = 0; i < rows.Count; i++)
+                {
+                    var r = rows[i];
+                    if (r == null || r.Length == 0) continue;
+                    var nonEmptyCells = r.Where(c => !string.IsNullOrWhiteSpace(c)).Select(c => c.Trim()).ToList();
+                    if (nonEmptyCells.Count == 0) continue;
+                    string firstNonEmpty = nonEmptyCells[0];
+
+                    foreach (var cell in nonEmptyCells)
+                    {
+                        if (cell.StartsWith("Date:", StringComparison.OrdinalIgnoreCase))
+                            curDate = cell.Substring(5).Trim();
+                        else if (cell.StartsWith("Time:", StringComparison.OrdinalIgnoreCase))
+                            curTime = cell.Substring(5).Trim();
+                    }
+
+                    if (firstNonEmpty.StartsWith("Seating Plan", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var extra = nonEmptyCells.Skip(1).FirstOrDefault(c =>
+                            !c.StartsWith("Date:", StringComparison.OrdinalIgnoreCase) &&
+                            !c.StartsWith("Time:", StringComparison.OrdinalIgnoreCase));
+                        if (!string.IsNullOrEmpty(extra))
+                        {
+                            curRoom = extra;
+                        }
+                        else if (firstNonEmpty.IndexOf("-", StringComparison.Ordinal) > 0)
+                        {
+                            string afterDash = firstNonEmpty.Substring(firstNonEmpty.IndexOf("-") + 1).Trim();
+                            if (!string.IsNullOrEmpty(afterDash)) curRoom = afterDash;
+                        }
+                        continue;
+                    }
+
+                    bool isRowHeader = r.Any(c => !string.IsNullOrWhiteSpace(c) && c.IndexOf("ROW #", StringComparison.OrdinalIgnoreCase) >= 0);
+                    if (!isRowHeader)
+                    {
+                        string roomFromPrefix = null;
+                        for (int ci = 0; ci < nonEmptyCells.Count; ci++)
+                        {
+                            var cell = nonEmptyCells[ci];
+                            if (cell.StartsWith("Room:", StringComparison.OrdinalIgnoreCase) || cell.StartsWith("Venue:", StringComparison.OrdinalIgnoreCase))
+                            {
+                                string val = cell.Substring(cell.IndexOf(':') + 1).Trim();
+                                if (!string.IsNullOrEmpty(val)) { roomFromPrefix = val; break; }
+                                if (ci + 1 < nonEmptyCells.Count) { roomFromPrefix = nonEmptyCells[ci + 1]; break; }
+                            }
+                            else if ((cell.Equals("Room", StringComparison.OrdinalIgnoreCase) || cell.Equals("Venue", StringComparison.OrdinalIgnoreCase)) && ci + 1 < nonEmptyCells.Count)
+                            {
+                                roomFromPrefix = nonEmptyCells[ci + 1];
+                                break;
+                            }
                         }
 
-                        string lowerPaper = paperName.ToLowerInvariant();
-                        var existing = db.DateSheets.FirstOrDefault(d => d.paper_name.ToLower() == lowerPaper && d.seat_no == seatNo && d.exam_date == examDate.Date);
-                        if (existing != null)
+                        if (!string.IsNullOrEmpty(roomFromPrefix))
                         {
-                            existing.course_code = courseCode;
-                            existing.timing = timing;
-                            existing.shift = shift;
-                            existing.venue = venue;
-                            existing.venue_type = venueType;
-                            existing.block = block;
-                            existing.invigilator = invigilator;
+                            curRoom = roomFromPrefix;
                         }
                         else
                         {
-                            db.DateSheets.Add(new DateSheet
+                            var roomCandidates = nonEmptyCells.Where(c =>
+                                !c.StartsWith("Date:", StringComparison.OrdinalIgnoreCase) &&
+                                !c.StartsWith("Time:", StringComparison.OrdinalIgnoreCase) &&
+                                !c.StartsWith("Shift:", StringComparison.OrdinalIgnoreCase) &&
+                                !Regex.IsMatch(c, @"\d{4}-[A-Za-z]+-\d+")).ToList();
+
+                            if (roomCandidates.Count >= 1 &&
+                                !firstNonEmpty.StartsWith("Date:", StringComparison.OrdinalIgnoreCase) &&
+                                !firstNonEmpty.StartsWith("Time:", StringComparison.OrdinalIgnoreCase))
                             {
-                                paper_name = paperName,
-                                course_code = courseCode,
-                                exam_date = examDate.Date,
-                                timing = timing,
-                                shift = shift,
-                                venue = venue,
-                                venue_type = venueType,
-                                block = block,
-                                invigilator = invigilator,
-                                seat_no = seatNo
+                                curRoom = roomCandidates[0];
+                            }
+                        }
+                        continue;
+                    }
+
+                    // Found ROW # header
+                    var rowLabels = new List<string>();
+                    for (int c = 1; c < r.Length; c++) rowLabels.Add(r[c]?.Trim() ?? $"ROW #{c}");
+
+                    var sections = new List<string>();
+                    var codes = new List<string>();
+                    var courses = new List<string>();
+
+                    // Look ahead for Section, Code, Course, and Seat No header
+                    int j = i + 1;
+                    while (j < rows.Count)
+                    {
+                        var nr = rows[j];
+                        string c0 = nr.Length > 0 ? (nr[0] ?? "").Trim() : "";
+                        if (c0.Equals("Seat No", StringComparison.OrdinalIgnoreCase))
+                        {
+                            j++;
+                            break;
+                        }
+                        if (sections.Count == 0)
+                        {
+                            for (int c = 1; c <= rowLabels.Count; c++) sections.Add(c < nr.Length ? (nr[c] ?? "").Trim() : "");
+                        }
+                        else if (codes.Count == 0)
+                        {
+                            for (int c = 1; c <= rowLabels.Count; c++) codes.Add(c < nr.Length ? (nr[c] ?? "").Trim() : "");
+                        }
+                        else if (courses.Count == 0)
+                        {
+                            for (int c = 1; c <= rowLabels.Count; c++) courses.Add(c < nr.Length ? (nr[c] ?? "").Trim() : "");
+                        }
+                        j++;
+                    }
+
+                    var seatEntries = new List<(string SeatNo, int ColIdx, string RawCell)>();
+                    while (j < rows.Count)
+                    {
+                        var sr = rows[j];
+                        if (sr == null || sr.Length == 0) { j++; continue; }
+                        string sFirst = sr.FirstOrDefault(c => !string.IsNullOrWhiteSpace(c))?.Trim() ?? "";
+                        if (sFirst.StartsWith("Seating Plan", StringComparison.OrdinalIgnoreCase) ||
+                            sFirst.StartsWith("Date:", StringComparison.OrdinalIgnoreCase) ||
+                            sFirst.StartsWith("Time:", StringComparison.OrdinalIgnoreCase) ||
+                            sFirst.StartsWith("Room:", StringComparison.OrdinalIgnoreCase) ||
+                            sFirst.StartsWith("Venue:", StringComparison.OrdinalIgnoreCase) ||
+                            sr.Any(c => !string.IsNullOrWhiteSpace(c) && c.IndexOf("ROW #", StringComparison.OrdinalIgnoreCase) >= 0) ||
+                            (sr.Count(c => !string.IsNullOrWhiteSpace(c)) == 1 && !Regex.IsMatch(sFirst, @"\d{4}-[A-Za-z]+-\d+") && !int.TryParse(sFirst, out _)))
+                        {
+                            break;
+                        }
+
+                        string seatNo = sr.Length > 0 ? (sr[0] ?? "").Trim() : "";
+                        for (int c = 1; c <= rowLabels.Count; c++)
+                        {
+                            string cell = c < sr.Length ? (sr[c] ?? "").Trim() : "";
+                            if (!string.IsNullOrEmpty(cell) && Regex.IsMatch(cell, @"\d{4}-[A-Za-z]+-\d+"))
+                            {
+                                seatEntries.Add((string.IsNullOrEmpty(seatNo) ? "-" : seatNo, c - 1, cell));
+                            }
+                        }
+                        j++;
+                    }
+
+                    string finalRoomName = string.IsNullOrWhiteSpace(curRoom) || curRoom.Equals("Room", StringComparison.OrdinalIgnoreCase)
+                        ? $"Room {parsedRooms.Count + 1}"
+                        : curRoom;
+                    parsedRooms.Add((finalRoomName, curDate, curTime, rowLabels, sections, codes, courses, seatEntries));
+                    curRoom = "Room";
+                    i = j - 1;
+                }
+
+                // Evaluate attendance for each student + course against DB
+                using (var db = new AppDbContext())
+                {
+                    int minPct = EnsureAndGetMinAttendancePercent(db);
+
+                    var attStats = (from a in db.Attendances
+                                    join e in db.Enrollments on a.Eid equals e.Eid
+                                    join s in db.Sections on e.sec_id equals s.sec_id
+                                    join c in db.Courses on s.course_id equals c.course_id
+                                    select new
+                                    {
+                                        sid = e.sid,
+                                        course = c.course_name,
+                                        status = a.status
+                                    }).ToList();
+
+                    string NormCourse(string name) => Regex.Replace((name ?? "").ToLowerInvariant(), @"[^a-z0-9]", "");
+
+                    var statsLookup = attStats
+                        .GroupBy(x => $"{(x.sid ?? "").Trim().ToUpperInvariant()}|{NormCourse(x.course)}")
+                        .ToDictionary(
+                            g => g.Key,
+                            g =>
+                            {
+                                int tot = g.Count();
+                                int att = g.Count(x => string.Equals(x.status, "Present", StringComparison.OrdinalIgnoreCase));
+                                return (Attended: att, Total: tot);
+                            }
+                        );
+
+                    // Also group by sid only in case course name differs slightly (partial match fallback)
+                    var byStudent = attStats
+                        .GroupBy(x => (x.sid ?? "").Trim().ToUpperInvariant())
+                        .ToDictionary(
+                            g => g.Key,
+                            g => g.GroupBy(x => NormCourse(x.course))
+                                  .ToDictionary(cg => cg.Key, cg => (Attended: cg.Count(x => string.Equals(x.status, "Present", StringComparison.OrdinalIgnoreCase)), Total: cg.Count()))
+                        );
+
+                    int totalSeats = 0;
+                    int shortCount = 0;
+                    var roomDtos = new List<object>();
+
+                    foreach (var rm in parsedRooms)
+                    {
+                        var seatDtos = new List<object>();
+                        foreach (var st in rm.Seats)
+                        {
+                            totalSeats++;
+                            var mReg = Regex.Match(st.RawCell, @"(\d{4}-[A-Za-z]+-\d+)");
+                            string regNo = mReg.Success ? mReg.Groups[1].Value.ToUpperInvariant() : st.RawCell;
+
+                            var mSec = Regex.Match(st.RawCell, @"\(([^)]+)\)");
+                            string sec = mSec.Success
+                                ? mSec.Groups[1].Value.Trim()
+                                : (st.ColIdx < rm.Sections.Count ? rm.Sections[st.ColIdx] : "");
+
+                            string code = st.ColIdx < rm.Codes.Count ? rm.Codes[st.ColIdx] : "";
+                            string course = st.ColIdx < rm.Courses.Count ? rm.Courses[st.ColIdx] : "";
+                            string rowLabel = st.ColIdx < rm.RowLabels.Count ? rm.RowLabels[st.ColIdx] : "";
+
+                            string normC = NormCourse(course);
+                            int attended = 0, total = 0;
+                            if (statsLookup.TryGetValue($"{regNo}|{normC}", out var exactStat))
+                            {
+                                attended = exactStat.Attended;
+                                total = exactStat.Total;
+                            }
+                            else if (byStudent.TryGetValue(regNo, out var stuCourses) && !string.IsNullOrEmpty(normC))
+                            {
+                                var partial = stuCourses.FirstOrDefault(kv => kv.Key.Contains(normC) || normC.Contains(kv.Key));
+                                if (!string.IsNullOrEmpty(partial.Key))
+                                {
+                                    attended = partial.Value.Attended;
+                                    total = partial.Value.Total;
+                                }
+                            }
+
+                            double? percent = total > 0 ? (double?)Math.Round((attended * 100.0) / total, 1) : null;
+                            bool isShort = total > 0 && percent.Value < minPct;
+                            if (isShort) shortCount++;
+
+                            seatDtos.Add(new
+                            {
+                                seatNo = st.SeatNo,
+                                rowLabel,
+                                regNo,
+                                rawCell = st.RawCell,
+                                section = sec,
+                                courseCode = code,
+                                courseName = course,
+                                attended,
+                                total,
+                                percent,
+                                isShortAttendance = isShort
                             });
                         }
 
-                        count++;
+                        roomDtos.Add(new
+                        {
+                            room = rm.Room,
+                            date = rm.Date,
+                            time = rm.Time,
+                            totalSeats = seatDtos.Count,
+                            shortCount = seatDtos.Count(s => (bool)((dynamic)s).isShortAttendance),
+                            seats = seatDtos
+                        });
                     }
 
-                    db.SaveChanges();
+                    return Ok(new
+                    {
+                        message = $"Seating plan processed: {totalSeats} seats across {roomDtos.Count} rooms. {shortCount} student(s) marked with short attendance (< {minPct}%).",
+                        minPercentage = minPct,
+                        totalSeats,
+                        shortCount,
+                        rooms = roomDtos
+                    });
                 }
-
-                return Ok(new { message = $"Successfully imported {count} sitting plan entries." });
             }
             catch (Exception ex)
             {
@@ -1145,6 +1416,14 @@ namespace SmartAttendance_API.Controllers
                 var list = new List<object>();
                 using (var db = new AppDbContext())
                 {
+                    var dismissedKeys = new HashSet<string>(
+                        db.DismissedAlerts
+                          .Where(d => d.tid == 0)
+                          .Select(d => d.alert_key)
+                          .ToList(),
+                        StringComparer.OrdinalIgnoreCase
+                    );
+
                     // 1. Reschedule Requests
                     var reschedules = (from rr in db.RescheduleRequests
                                        join tr in db.Teachers on rr.tid equals tr.Tid into gTr
@@ -1200,9 +1479,13 @@ namespace SmartAttendance_API.Controllers
                             detail = $"Reschedule {status} for {subject} ({section}).";
                         }
 
+                        string key = $"Admin_Reschedule_{r.reschedule_id}";
+                        if (dismissedKeys.Contains(key)) continue;
+
                         list.Add(new
                         {
                             Id = r.reschedule_id,
+                            AlertKey = key,
                             RescheduleId = r.reschedule_id,
                             Type = "Reschedule",
                             Title = $"Class Reschedule ({status})",
@@ -1252,9 +1535,13 @@ namespace SmartAttendance_API.Controllers
                         bool hasRr = cc.sec_id.HasValue && cc.Tid.HasValue && reschedSecTidDates.Any(x => x.sec_id == cc.sec_id.Value && x.tid == cc.Tid.Value && x.date.Date == cc.cancel_date.Date);
                         if (!hasRr)
                         {
+                            string key = $"Admin_Cancelled_{cc.id}";
+                            if (dismissedKeys.Contains(key)) continue;
+
                             list.Add(new
                             {
                                 Id = cc.id,
+                                AlertKey = key,
                                 Type = "Cancelled",
                                 Title = "Class Cancelled",
                                 Detail = $"Teacher {cc.TeacherName} cancelled {cc.Subject} ({cc.Section}). Reason: {cc.Reason}",
@@ -1283,9 +1570,13 @@ namespace SmartAttendance_API.Controllers
 
                     foreach (var sw in swaps)
                     {
+                        string key = $"Admin_Swap_{sw.Id}";
+                        if (dismissedKeys.Contains(key)) continue;
+
                         list.Add(new
                         {
                             Id = sw.Id,
+                            AlertKey = key,
                             Type = "Swap",
                             Title = $"Class Swap ({sw.status})",
                             Detail = $"Teachers {sw.RequesterName} and {sw.TargetName} swapped {sw.Subject} ({sw.Section})",
@@ -1371,10 +1662,100 @@ namespace SmartAttendance_API.Controllers
         }
 
         [HttpPost]
-        [Route("api/admin/notifications/clear")]
-        public IHttpActionResult ClearAdminNotifications()
+        [Route("api/admin/notifications/delete")]
+        public IHttpActionResult DeleteAdminNotifications([FromBody] JObject body)
         {
-            return Ok(new { message = "Admin notifications cleared." });
+            try
+            {
+                if (body == null) return BadRequest("Request body is required.");
+                var keysToken = body["keys"] as JArray;
+                if (keysToken == null || keysToken.Count == 0)
+                    return BadRequest("At least one notification key is required.");
+
+                var keys = keysToken.Select(k => k?.ToString()?.Trim()).Where(k => !string.IsNullOrEmpty(k)).Distinct().ToList();
+                using (var db = new AppDbContext())
+                {
+                    var existing = new HashSet<string>(
+                        db.DismissedAlerts.Where(d => d.tid == 0).Select(d => d.alert_key).ToList(),
+                        StringComparer.OrdinalIgnoreCase
+                    );
+
+                    foreach (var key in keys)
+                    {
+                        if (!existing.Contains(key))
+                        {
+                            db.DismissedAlerts.Add(new DismissedAlert
+                            {
+                                tid = 0,
+                                alert_key = key,
+                                created_at = DateTime.Now
+                            });
+                            existing.Add(key);
+                        }
+                    }
+
+                    db.SaveChanges();
+                }
+
+                return Ok(new { message = $"{keys.Count} notification(s) deleted." });
+            }
+            catch (Exception ex)
+            {
+                LogError("DeleteAdminNotifications ERROR: " + ex.Message);
+                return InternalServerError(ex);
+            }
+        }
+
+        [HttpPost]
+        [Route("api/admin/notifications/clear")]
+        public IHttpActionResult ClearAdminNotifications([FromBody] JObject body = null)
+        {
+            try
+            {
+                var keysToken = body?["keys"] as JArray;
+                using (var db = new AppDbContext())
+                {
+                    var existing = new HashSet<string>(
+                        db.DismissedAlerts.Where(d => d.tid == 0).Select(d => d.alert_key).ToList(),
+                        StringComparer.OrdinalIgnoreCase
+                    );
+
+                    var toDismiss = new List<string>();
+                    if (keysToken != null && keysToken.Count > 0)
+                    {
+                        toDismiss.AddRange(keysToken.Select(k => k?.ToString()?.Trim()).Where(k => !string.IsNullOrEmpty(k)));
+                    }
+                    else
+                    {
+                        toDismiss.AddRange(db.RescheduleRequests.Select(r => "Admin_Reschedule_" + r.reschedule_id).ToList());
+                        toDismiss.AddRange(db.CancelledClasses.Select(c => "Admin_Cancelled_" + c.id).ToList());
+                        toDismiss.AddRange(db.SwapRequests.Select(s => "Admin_Swap_" + s.swap_id).ToList());
+                    }
+
+                    foreach (var key in toDismiss.Distinct())
+                    {
+                        if (!existing.Contains(key))
+                        {
+                            db.DismissedAlerts.Add(new DismissedAlert
+                            {
+                                tid = 0,
+                                alert_key = key,
+                                created_at = DateTime.Now
+                            });
+                            existing.Add(key);
+                        }
+                    }
+
+                    db.SaveChanges();
+                }
+
+                return Ok(new { message = "Admin notifications cleared." });
+            }
+            catch (Exception ex)
+            {
+                LogError("ClearAdminNotifications ERROR: " + ex.Message);
+                return InternalServerError(ex);
+            }
         }
 
         // ──────────────────────────────────────────────────────────────────
@@ -1666,6 +2047,435 @@ namespace SmartAttendance_API.Controllers
             catch (Exception ex)
             {
                 LogError("GetCalendarDayStatus ERROR: " + ex.Message);
+                return InternalServerError(ex);
+            }
+        }
+
+        // ─────────────────────────────────────────────────────────────────────
+        // ATTENDANCE THRESHOLD SETTINGS (Required Min Attendance Percentage)
+        // ─────────────────────────────────────────────────────────────────────
+
+        private static int EnsureAndGetMinAttendancePercent(AppDbContext db)
+        {
+            db.Database.ExecuteSqlCommand(@"
+                IF OBJECT_ID('dbo.AppSettings', 'U') IS NULL
+                BEGIN
+                    CREATE TABLE dbo.AppSettings (
+                        setting_key NVARCHAR(50) NOT NULL PRIMARY KEY,
+                        setting_value NVARCHAR(100) NOT NULL
+                    );
+                    INSERT INTO dbo.AppSettings (setting_key, setting_value) VALUES ('MinAttendancePercent', '75');
+                END");
+
+            var val = db.Database.SqlQuery<string>(
+                "SELECT TOP 1 setting_value FROM dbo.AppSettings WHERE setting_key = 'MinAttendancePercent'"
+            ).FirstOrDefault();
+
+            if (int.TryParse(val, out int pct) && pct >= 1 && pct <= 100)
+                return pct;
+
+            return 75;
+        }
+
+        private static void SaveMinAttendancePercent(AppDbContext db, int pct)
+        {
+            EnsureAndGetMinAttendancePercent(db);
+            db.Database.ExecuteSqlCommand(@"
+                IF EXISTS (SELECT 1 FROM dbo.AppSettings WHERE setting_key = 'MinAttendancePercent')
+                    UPDATE dbo.AppSettings SET setting_value = @val WHERE setting_key = 'MinAttendancePercent'
+                ELSE
+                    INSERT INTO dbo.AppSettings (setting_key, setting_value) VALUES ('MinAttendancePercent', @val)",
+                new SqlParameter("@val", pct.ToString()));
+        }
+
+        [HttpGet]
+        [Route("api/settings/attendance-threshold")]
+        public IHttpActionResult GetAttendanceThreshold()
+        {
+            try
+            {
+                using (var db = new AppDbContext())
+                {
+                    int minPct = EnsureAndGetMinAttendancePercent(db);
+                    return Ok(new { minPercentage = minPct });
+                }
+            }
+            catch (Exception ex)
+            {
+                return InternalServerError(ex);
+            }
+        }
+
+        [HttpPost]
+        [Route("api/admin/settings/attendance-threshold")]
+        public IHttpActionResult UpdateAttendanceThreshold([FromBody] JObject body)
+        {
+            try
+            {
+                if (body == null) return BadRequest("Request body is required.");
+                var raw = body["minPercentage"] ?? body["MinPercentage"];
+                if (raw == null || !int.TryParse(raw.ToString(), out int pct) || pct < 1 || pct > 100)
+                {
+                    return BadRequest("minPercentage must be a whole number between 1 and 100.");
+                }
+
+                using (var db = new AppDbContext())
+                {
+                    SaveMinAttendancePercent(db, pct);
+                    return Ok(new { message = $"Minimum required attendance updated to {pct}%.", minPercentage = pct });
+                }
+            }
+            catch (Exception ex)
+            {
+                return InternalServerError(ex);
+            }
+        }
+
+        // ─────────────────────────────────────────────────────────────────────
+        // ADMIN VIEW TIMETABLE ENDPOINTS
+        // ─────────────────────────────────────────────────────────────────────
+
+        private static string ExtractSemesterNumber(string semesterLabel)
+        {
+            if (string.IsNullOrWhiteSpace(semesterLabel)) return null;
+            var m = Regex.Match(semesterLabel, @"\d+");
+            return m.Success ? m.Value : null;
+        }
+
+        private static bool SectionMatchesSemester(string secName, string semNum)
+        {
+            if (string.IsNullOrWhiteSpace(semNum)) return true;
+            if (string.IsNullOrWhiteSpace(secName)) return false;
+            return Regex.IsMatch(secName, $@"(?:^|[^0-9]){Regex.Escape(semNum)}(?:[^0-9]|$)");
+        }
+
+        [HttpGet]
+        [Route("api/admin/teachers")]
+        public IHttpActionResult GetAllTeachers()
+        {
+            try
+            {
+                using (var db = new AppDbContext())
+                {
+                    var list = db.Teachers
+                        .OrderBy(t => t.Name)
+                        .Select(t => new { t.Tid, t.Name, Role = t.Designation })
+                        .ToList();
+                    return Ok(list);
+                }
+            }
+            catch (Exception ex)
+            {
+                return InternalServerError(ex);
+            }
+        }
+
+        [HttpGet]
+        [Route("api/admin/sections")]
+        public IHttpActionResult GetAdminSections(string sessionName = null, string semester = null)
+        {
+            try
+            {
+                using (var db = new AppDbContext())
+                {
+                    var allRows = (from s in db.Sections
+                                   join sn in db.Sessions on s.session_id equals sn.session_id into gSn
+                                   from sn in gSn.DefaultIfEmpty()
+                                   select new { s.sec_name, SessionName = sn != null ? sn.session_name : null }).ToList();
+
+                    var rows = allRows;
+                    if (!string.IsNullOrWhiteSpace(sessionName))
+                    {
+                        string normSess = sessionName.Trim();
+                        var bySess = allRows.Where(x => string.Equals((x.SessionName ?? "").Trim(), normSess, StringComparison.OrdinalIgnoreCase)).ToList();
+                        if (bySess.Count > 0) rows = bySess;
+                    }
+
+                    string semNum = ExtractSemesterNumber(semester);
+                    var raw = rows.Select(x => x.sec_name).Where(n => !string.IsNullOrWhiteSpace(n)).Distinct().ToList();
+                    var filtered = raw
+                        .Where(name => SectionMatchesSemester(name, semNum))
+                        .OrderBy(name => name)
+                        .ToList();
+
+                    if (filtered.Count == 0 && !string.IsNullOrWhiteSpace(semNum))
+                    {
+                        // Fallback to all sections matching semester across sessions, or all sections
+                        var acrossSessions = allRows
+                            .Select(x => x.sec_name)
+                            .Where(n => !string.IsNullOrWhiteSpace(n) && SectionMatchesSemester(n, semNum))
+                            .Distinct()
+                            .OrderBy(n => n)
+                            .ToList();
+                        filtered = acrossSessions.Count > 0
+                            ? acrossSessions
+                            : allRows.Select(x => x.sec_name).Where(n => !string.IsNullOrWhiteSpace(n)).Distinct().OrderBy(n => n).ToList();
+                    }
+
+                    return Ok(filtered);
+                }
+            }
+            catch (Exception ex)
+            {
+                return InternalServerError(ex);
+            }
+        }
+
+        [HttpGet]
+        [Route("api/admin/timetable")]
+        public IHttpActionResult GetAdminTimetable(int? teacherId = null, string sectionName = null, string sessionName = null)
+        {
+            try
+            {
+                using (var db = new AppDbContext())
+                {
+                    var query = from t in db.TimeTables
+                                join s in db.Sections on t.sec_id equals s.sec_id
+                                join c in db.Courses on s.course_id equals c.course_id
+                                join trSlot in db.Teachers on t.Tid equals trSlot.Tid into gTrSlot
+                                from trSlot in gTrSlot.DefaultIfEmpty()
+                                join trSlotAsst in db.Teachers on t.Assistant_Tid equals trSlotAsst.Tid into gTrSlotAsst
+                                from trSlotAsst in gTrSlotAsst.DefaultIfEmpty()
+                                join tr in db.Teachers on s.Tid equals tr.Tid into gTr
+                                from tr in gTr.DefaultIfEmpty()
+                                join trAsst in db.Teachers on s.Assistant_Tid equals trAsst.Tid into gTrAsst
+                                from trAsst in gTrAsst.DefaultIfEmpty()
+                                join sn in db.Sessions on s.session_id equals sn.session_id into gSn
+                                from sn in gSn.DefaultIfEmpty()
+                                select new
+                                {
+                                    t.timetable_id,
+                                    t.Day,
+                                    t.Time,
+                                    t.venue,
+                                    Course = c.course_name,
+                                    Section = s.sec_name,
+                                    SessionName = sn != null ? sn.session_name : "N/A",
+                                    SlotTid = t.Tid,
+                                    SlotAsstTid = t.Assistant_Tid,
+                                    SecTid = s.Tid,
+                                    SecAsstTid = s.Assistant_Tid,
+                                    SlotMainName = trSlot != null ? trSlot.Name : null,
+                                    SlotAsstName = trSlotAsst != null ? trSlotAsst.Name : null,
+                                    SecMainName = tr != null ? tr.Name : null,
+                                    SecAsstName = trAsst != null ? trAsst.Name : null
+                                };
+
+                    if (teacherId.HasValue && teacherId.Value > 0)
+                    {
+                        int tid = teacherId.Value;
+                        query = query.Where(x =>
+                            x.SlotTid == tid || x.SlotAsstTid == tid ||
+                            (x.SlotTid == null && x.SecTid == tid) ||
+                            (x.SlotAsstTid == null && x.SecAsstTid == tid));
+                    }
+
+                    if (!string.IsNullOrWhiteSpace(sectionName))
+                    {
+                        string sec = sectionName.Trim();
+                        query = query.Where(x => x.Section == sec);
+                    }
+
+                    if (!string.IsNullOrWhiteSpace(sessionName))
+                    {
+                        string sess = sessionName.Trim();
+                        query = query.Where(x => x.SessionName == sess);
+                    }
+
+                    var dayOrder = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase)
+                    {
+                        { "Monday", 1 }, { "Tuesday", 2 }, { "Wednesday", 3 },
+                        { "Thursday", 4 }, { "Friday", 5 }, { "Saturday", 6 }, { "Sunday", 7 }
+                    };
+
+                    var items = query.ToList().Select(x =>
+                    {
+                        string mainT = !string.IsNullOrWhiteSpace(x.SlotMainName) ? x.SlotMainName : x.SecMainName;
+                        string asstT = !string.IsNullOrWhiteSpace(x.SlotAsstName) ? x.SlotAsstName : x.SecAsstName;
+                        string teacherDisplay = !string.IsNullOrWhiteSpace(mainT) && !string.IsNullOrWhiteSpace(asstT) && !string.Equals(mainT, asstT, StringComparison.OrdinalIgnoreCase)
+                            ? $"{mainT} & {asstT}"
+                            : (!string.IsNullOrWhiteSpace(mainT) ? mainT : (!string.IsNullOrWhiteSpace(asstT) ? asstT : "Faculty Member"));
+
+                        return new
+                        {
+                            Id = x.timetable_id,
+                            Day = (x.Day ?? "").Trim(),
+                            Time = (x.Time ?? "").Trim(),
+                            Venue = (x.venue ?? "").Trim(),
+                            Course = x.Course ?? "",
+                            Section = x.Section ?? "",
+                            Teacher = teacherDisplay,
+                            SessionName = x.SessionName
+                        };
+                    })
+                    .OrderBy(x => dayOrder.ContainsKey(x.Day) ? dayOrder[x.Day] : 99)
+                    .ThenBy(x => x.Time)
+                    .ToList();
+
+                    return Ok(items);
+                }
+            }
+            catch (Exception ex)
+            {
+                return InternalServerError(ex);
+            }
+        }
+
+        // ─────────────────────────────────────────────────────────────────────
+        // ADMIN VIEW ATTENDANCE ENDPOINTS
+        // ─────────────────────────────────────────────────────────────────────
+
+        [HttpGet]
+        [Route("api/admin/attendance/filters")]
+        public IHttpActionResult GetAdminAttendanceFilters(string sessionName = null, string semester = null, string sectionName = null)
+        {
+            try
+            {
+                using (var db = new AppDbContext())
+                {
+                    var sessions = db.Sessions
+                        .OrderByDescending(s => s.session_id)
+                        .Select(s => s.session_name)
+                        .Where(s => s != null && s != "")
+                        .Distinct()
+                        .ToList();
+
+                    var secQuery = from s in db.Sections
+                                   join c in db.Courses on s.course_id equals c.course_id
+                                   join sn in db.Sessions on s.session_id equals sn.session_id into gSn
+                                   from sn in gSn.DefaultIfEmpty()
+                                   select new
+                                   {
+                                       s.sec_name,
+                                       c.course_name,
+                                       SessionName = sn != null ? sn.session_name : null
+                                   };
+
+                    var allSecRows = secQuery.ToList();
+
+                    if (!string.IsNullOrWhiteSpace(sessionName))
+                    {
+                        string sess = sessionName.Trim();
+                        allSecRows = allSecRows.Where(r => string.Equals(r.SessionName, sess, StringComparison.OrdinalIgnoreCase)).ToList();
+                    }
+
+                    string semNum = ExtractSemesterNumber(semester);
+                    if (!string.IsNullOrWhiteSpace(semNum))
+                    {
+                        allSecRows = allSecRows.Where(r => SectionMatchesSemester(r.sec_name, semNum)).ToList();
+                    }
+
+                    var sections = allSecRows
+                        .Select(r => r.sec_name)
+                        .Where(n => !string.IsNullOrWhiteSpace(n))
+                        .Distinct()
+                        .OrderBy(n => n)
+                        .ToList();
+
+                    if (!string.IsNullOrWhiteSpace(sectionName))
+                    {
+                        string sec = sectionName.Trim();
+                        allSecRows = allSecRows.Where(r => string.Equals(r.sec_name, sec, StringComparison.OrdinalIgnoreCase)).ToList();
+                    }
+
+                    var courses = allSecRows
+                        .Select(r => r.course_name)
+                        .Where(n => !string.IsNullOrWhiteSpace(n))
+                        .Distinct()
+                        .OrderBy(n => n)
+                        .ToList();
+
+                    return Ok(new { sessions, sections, courses });
+                }
+            }
+            catch (Exception ex)
+            {
+                return InternalServerError(ex);
+            }
+        }
+
+        [HttpGet]
+        [Route("api/admin/attendance/overview")]
+        public IHttpActionResult GetAdminAttendanceOverview(string sessionName = null, string semester = null, string sectionName = null, string courseName = null)
+        {
+            try
+            {
+                using (var db = new AppDbContext())
+                {
+                    int minPct = EnsureAndGetMinAttendancePercent(db);
+
+                    var attQuery = from a in db.Attendances
+                                   join e in db.Enrollments on a.Eid equals e.Eid
+                                   join st in db.Students on e.sid equals st.sid
+                                   join s in db.Sections on e.sec_id equals s.sec_id
+                                   join c in db.Courses on s.course_id equals c.course_id
+                                   join sn1 in db.Sessions on e.session_id equals sn1.session_id into gSn1
+                                   from sn1 in gSn1.DefaultIfEmpty()
+                                   join sn2 in db.Sessions on s.session_id equals sn2.session_id into gSn2
+                                   from sn2 in gSn2.DefaultIfEmpty()
+                                   select new
+                                   {
+                                       st.sid,
+                                       st.Name,
+                                       s.sec_name,
+                                       c.course_name,
+                                       a.status,
+                                       SessionName = sn1 != null ? sn1.session_name : (sn2 != null ? sn2.session_name : null)
+                                   };
+
+                    var rows = attQuery.ToList();
+
+                    if (!string.IsNullOrWhiteSpace(sessionName))
+                    {
+                        string sess = sessionName.Trim();
+                        rows = rows.Where(r => string.Equals(r.SessionName, sess, StringComparison.OrdinalIgnoreCase)).ToList();
+                    }
+
+                    string semNum = ExtractSemesterNumber(semester);
+                    if (!string.IsNullOrWhiteSpace(semNum))
+                    {
+                        rows = rows.Where(r => SectionMatchesSemester(r.sec_name, semNum)).ToList();
+                    }
+
+                    if (!string.IsNullOrWhiteSpace(sectionName))
+                    {
+                        string sec = sectionName.Trim();
+                        rows = rows.Where(r => string.Equals(r.sec_name, sec, StringComparison.OrdinalIgnoreCase)).ToList();
+                    }
+
+                    if (!string.IsNullOrWhiteSpace(courseName))
+                    {
+                        string crs = courseName.Trim();
+                        rows = rows.Where(r => string.Equals(r.course_name, crs, StringComparison.OrdinalIgnoreCase)).ToList();
+                    }
+
+                    var students = rows
+                        .GroupBy(r => new { r.sid, r.Name })
+                        .Select(g =>
+                        {
+                            int total = g.Count();
+                            int attended = g.Count(x => string.Equals(x.status, "Present", StringComparison.OrdinalIgnoreCase));
+                            double pct = total > 0 ? Math.Round((attended * 100.0) / total, 1) : 0.0;
+                            return new
+                            {
+                                id = g.Key.sid,
+                                name = g.Key.Name ?? "Student",
+                                roll = g.Key.sid,
+                                section = g.Select(x => x.sec_name).FirstOrDefault() ?? "",
+                                attended,
+                                total,
+                                percent = pct,
+                                isBelowThreshold = pct < minPct
+                            };
+                        })
+                        .OrderBy(x => x.roll)
+                        .ToList();
+
+                    return Ok(new { minPercentage = minPct, students });
+                }
+            }
+            catch (Exception ex)
+            {
                 return InternalServerError(ex);
             }
         }

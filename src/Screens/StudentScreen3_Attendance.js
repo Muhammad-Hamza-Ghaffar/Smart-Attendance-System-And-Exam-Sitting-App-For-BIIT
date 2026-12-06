@@ -25,9 +25,9 @@ const verticalScale = (size) => (height / 812) * size;
 const moderateScale = (size, factor = 0.5) => size + (scale(size) - size) * factor;
 
 // ================= COURSE CARD =================
-const CourseCard = ({ course, onPress }) => {
+const CourseCard = ({ course, minPercentage = 75, onPress }) => {
   const percentage = ((course.attended / course.total) * 100).toFixed(1);
-  const isLow = percentage < 75;
+  const isLow = parseFloat(percentage) < minPercentage;
 
   const getStatusColor = (status) => {
     if (status === 'Present') return '#065f46';
@@ -50,10 +50,10 @@ const CourseCard = ({ course, onPress }) => {
           <Ionicons name="chevron-forward" size={moderateScale(20)} color="#6b7280" />
         </View>
 
-        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: scale(4) }}>
-          <Text style={styles.teacher}>{course.teacher}</Text>
+        <View style={{ flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'space-between', marginBottom: verticalScale(8), marginTop: verticalScale(2) }}>
+          <Text style={[styles.teacher, { flex: 1, marginRight: scale(8), marginBottom: 0, marginTop: 0 }]}>{course.teacher}</Text>
           {course.sessionName ? (
-            <View style={{ backgroundColor: '#e0e7ff', paddingHorizontal: scale(8), paddingVertical: verticalScale(2), borderRadius: scale(10) }}>
+            <View style={{ backgroundColor: '#e0e7ff', paddingHorizontal: scale(8), paddingVertical: verticalScale(2), borderRadius: scale(10), flexShrink: 0 }}>
               <Text style={{ fontSize: moderateScale(11), fontWeight: '600', color: '#3730a3' }}>{course.sessionName}</Text>
             </View>
           ) : null}
@@ -92,7 +92,7 @@ const CourseCard = ({ course, onPress }) => {
         {isLow && (
           <View style={styles.warningRow}>
             <Feather name="alert-circle" size={moderateScale(16)} color="#dc2626" />
-            <Text style={styles.warningText}>Below 75% - Action Required</Text>
+            <Text style={styles.warningText}>Below {minPercentage}% - Action Required</Text>
           </View>
         )}
       </View>
@@ -109,6 +109,7 @@ const StudentScreen3_Attendance = ({ route, navigation }) => {
   const [notifications, setNotifications] = useState([]);
 
   const [courses, setCourses] = useState([]);
+  const [minPercentage, setMinPercentage] = useState(75);
   const [loading, setLoading] = useState(true);
 
   useFocusEffect(
@@ -122,8 +123,14 @@ const StudentScreen3_Attendance = ({ route, navigation }) => {
       setLoading(true);
       const { fetchApi } = require('../services/api');
       
-      // Fetch Attendance
-      const records = await fetchApi(`/api/attendance/student/${user.id}`);
+      // Fetch Attendance & Required Threshold
+      const [records, thresholdRes] = await Promise.all([
+        fetchApi(`/api/attendance/student/${user.id}`),
+        fetchApi('/api/settings/attendance-threshold').catch(() => null),
+      ]);
+      if (thresholdRes && typeof thresholdRes.minPercentage === 'number') {
+        setMinPercentage(thresholdRes.minPercentage);
+      }
       const courseMap = {};
       
       records.forEach(r => {
@@ -138,8 +145,11 @@ const StudentScreen3_Attendance = ({ route, navigation }) => {
              };
          }
          
-         // Determine role (Lecture vs Lab) from section name
-         const isLab = r.SecName.toLowerCase().includes('lab');
+         // Determine role (Lecture vs Lab) from SlotType, SecName, Venue, or Subject
+         const isLab = r.SlotType === 'Lab' ||
+           (r.SecName || '').toLowerCase().includes('lab') ||
+           (r.Venue || '').toLowerCase().includes('lab') ||
+           (r.Subject || '').toLowerCase().includes('lab');
          const role = isLab ? 'Lab' : 'Lecture';
          courseMap[r.Subject].teacherMap[role] = r.Teacher;
 
@@ -185,7 +195,6 @@ const StudentScreen3_Attendance = ({ route, navigation }) => {
     { title: "Today's Timetable", icon: "calendar-month-outline", type: "MaterialCommunityIcons", screen: "StudentScreen1" },
     { title: "Week Timetable", icon: "calendar-outline", type: "Ionicons", screen: "StudentScreen2" },
     { title: "Attendance", icon: "checklist", type: "MaterialIcons", screen: "StudentScreen3_Attendance" },
-    { title: "Datesheet", icon: "school-outline", type: "Ionicons", screen: "StudentScreen_Datesheet" },
   ];
 
   const handleMenuNavigate = (screen) => {
@@ -376,6 +385,7 @@ const StudentScreen3_Attendance = ({ route, navigation }) => {
             <CourseCard 
               key={index} 
               course={course} 
+              minPercentage={minPercentage}
               onPress={() => navigation.navigate("StudentScreen4_AttendanceDetails", { 
                 course, 
                 user 

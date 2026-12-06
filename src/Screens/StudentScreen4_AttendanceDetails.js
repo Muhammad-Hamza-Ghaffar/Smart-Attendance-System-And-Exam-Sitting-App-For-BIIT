@@ -11,6 +11,7 @@ import {
   ScrollView,
   ActivityIndicator,
   Alert,
+  Platform,
 } from "react-native";
 
 import MaterialCommunityIcons from "react-native-vector-icons/MaterialCommunityIcons";
@@ -100,16 +101,23 @@ const StudentScreen4_AttendanceDetails = ({ route, navigation }) => {
 
       const courseSessions = data
         .filter(s => s.Subject === course?.title)
-        .map(s => ({
-          attId: s.AttId,
-          date: new Date(s.Date).toISOString().split('T')[0],
-          day: new Date(s.Date).toLocaleDateString('en-US', { weekday: 'long' }),
-          time: "09:00 AM",
-          status: s.Status,
-          role: s.SecName.toLowerCase().includes('lab') ? 'Lab' : 'Lecture',
-          teacher: s.Teacher,
-          sessionName: s.SessionName || s.session_name || ''
-        }))
+        .map(s => {
+          const isLab = s.SlotType === 'Lab' ||
+            (s.SecName || '').toLowerCase().includes('lab') ||
+            (s.Venue || '').toLowerCase().includes('lab') ||
+            (s.Subject || '').toLowerCase().includes('lab');
+          return {
+            attId: s.AttId,
+            date: new Date(s.Date).toISOString().split('T')[0],
+            day: new Date(s.Date).toLocaleDateString('en-US', { weekday: 'long' }),
+            time: (s.Time && s.Time.trim()) ? s.Time.trim() : "09:00 AM",
+            status: s.Status,
+            role: isLab ? 'Lab' : 'Lecture',
+            teacher: s.Teacher,
+            venue: s.Venue || '',
+            sessionName: s.SessionName || s.session_name || ''
+          };
+        })
         .sort((a, b) => new Date(b.date) - new Date(a.date));
 
       setSessions(courseSessions);
@@ -152,7 +160,6 @@ const StudentScreen4_AttendanceDetails = ({ route, navigation }) => {
     { title: "Today's Timetable", icon: "calendar-month-outline", type: "MaterialCommunityIcons", screen: "StudentScreen1" },
     { title: "Week Timetable", icon: "calendar-outline", type: "Ionicons", screen: "StudentScreen2" },
     { title: "Attendance", icon: "checklist", type: "MaterialIcons", screen: "StudentScreen3_Attendance" },
-    { title: "Datesheet", icon: "school-outline", type: "Ionicons", screen: "StudentScreen_Datesheet" },
   ];
 
   const handleMenuNavigate = (screen) => {
@@ -343,8 +350,8 @@ const styles = StyleSheet.create({
   headerContainer: {
     width: "100%",
     backgroundColor: "#1c7a3e",
-    paddingTop: 40,
-    paddingBottom: 20,
+    paddingTop: Platform.OS === "android" ? (StatusBar.currentHeight || 28) + 18 : 44,
+    paddingBottom: 18,
     paddingHorizontal: 20,
     borderBottomLeftRadius: 30,
     borderBottomRightRadius: 30,
@@ -377,7 +384,7 @@ const styles = StyleSheet.create({
     width: "94%",
     backgroundColor: "#fff",
     borderRadius: 20,
-    marginTop: -20,
+    marginTop: 12,
     overflow: "hidden",
     elevation: 8,
     minHeight: 500,

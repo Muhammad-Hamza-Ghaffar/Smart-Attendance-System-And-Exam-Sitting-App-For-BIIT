@@ -77,7 +77,6 @@ const StudentScreen2 = ({ route, navigation }) => {
     { title: "Today's Timetable", icon: "calendar-month-outline", type: "MaterialCommunityIcons", screen: 'StudentScreen1' },
     { title: "Week Timetable", icon: "calendar-outline", type: "Ionicons", screen: 'StudentScreen2' },
     { title: "Attendance", icon: "checklist", type: "MaterialIcons", screen: 'StudentScreen3_Attendance' },
-    { title: "Datesheet", icon: "school-outline", type: "Ionicons", screen: 'StudentScreen_Datesheet' },
   ];
 
   const handleMenuNavigate = (screen) => {

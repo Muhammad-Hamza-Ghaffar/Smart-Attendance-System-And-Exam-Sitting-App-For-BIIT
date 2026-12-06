@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
 import {
   SafeAreaView,
   Text,
@@ -9,8 +9,11 @@ import {
   StatusBar,
   ScrollView,
   Pressable,
+  ActivityIndicator,
+  Alert,
 } from "react-native";
 import MaterialCommunityIcons from "react-native-vector-icons/MaterialCommunityIcons";
+import { fetchApi } from "../services/api";
 
 // ─────────────────────────────────────────
 // Color constants
@@ -25,11 +28,8 @@ const BLACK_TEXT = "#111827";
 // ─────────────────────────────────────────
 // Sample data for dropdowns
 // ─────────────────────────────────────────
-const TEACHERS = ["Dr. Muhammad Asif", "Dr. Sara Khan", "Mr. Ali Raza", "Ms. Hina Tariq"];
-const SESSIONS = ["Fall 2024", "Spring 2025", "Fall 2025"];
 const SEMESTERS = ["Semester 1", "Semester 2", "Semester 3", "Semester 4",
   "Semester 5", "Semester 6", "Semester 7", "Semester 8"];
-const SECTIONS = ["BSCS-5A", "BSCS-5B", "BSCS-3A", "BSCS-3B"];
 
 // ─────────────────────────────────────────
 // ─────────────────────────────────────────
@@ -89,18 +89,26 @@ const DropdownPicker = ({ label, placeholder, options, value, onChange, disabled
       {/* Options list */}
       {open && (
         <View style={styles.optionsList}>
-          {options.map((option, index) => (
-            <TouchableOpacity
-              key={index}
-              style={styles.optionItem}
-              onPress={() => {
-                onChange(option);
-                setOpen(false);
-              }}
-            >
-              <Text style={styles.optionText}>{option}</Text>
-            </TouchableOpacity>
-          ))}
+          <ScrollView style={{ maxHeight: 220 }} nestedScrollEnabled>
+            {options.length === 0 ? (
+              <View style={styles.optionItem}>
+                <Text style={[styles.optionText, { color: GRAY_TEXT }]}>No options available</Text>
+              </View>
+            ) : (
+              options.map((option, index) => (
+                <TouchableOpacity
+                  key={index}
+                  style={styles.optionItem}
+                  onPress={() => {
+                    onChange(option);
+                    setOpen(false);
+                  }}
+                >
+                  <Text style={styles.optionText}>{option}</Text>
+                </TouchableOpacity>
+              ))
+            )}
+          </ScrollView>
         </View>
       )}
     </View>
@@ -117,15 +125,105 @@ const AdminScreen2_ViewTimetable = ({ navigation }) => {
   const [activeTab, setActiveTab] = useState("teacher");
 
   // Teacher tab state
+  const [teachersData, setTeachersData] = useState([]); // [{ Tid, Name, Role }]
   const [selectedTeacher, setSelectedTeacher] = useState(null);
 
   // Section tab state
+  const [sessionsList, setSessionsList] = useState([]);
+  const [sectionsList, setSectionsList] = useState([]);
   const [selectedSession, setSelectedSession] = useState(null);
   const [selectedSemester, setSelectedSemester] = useState(null);
   const [selectedSection, setSelectedSection] = useState(null);
 
+  // Timetable results
+  const [timetableSlots, setTimetableSlots] = useState([]);
+  const [loadingTimetable, setLoadingTimetable] = useState(false);
+  const [hasSearched, setHasSearched] = useState(false);
+
   // Section dropdown is only enabled after a semester is chosen
   const sectionEnabled = selectedSemester !== null;
+
+  useEffect(() => {
+    loadInitialData();
+  }, []);
+
+  useEffect(() => {
+    if (selectedSemester) {
+      loadSections(selectedSession, selectedSemester);
+    } else {
+      setSectionsList([]);
+    }
+  }, [selectedSession, selectedSemester]);
+
+  const loadInitialData = async () => {
+    try {
+      const [tRes, sRes] = await Promise.all([
+        fetchApi("/api/admin/teachers"),
+        fetchApi("/api/sessions"),
+      ]);
+      if (Array.isArray(tRes)) {
+        setTeachersData(tRes);
+      }
+      if (Array.isArray(sRes)) {
+        setSessionsList(sRes.map(s => s.SessionName || s.session_name).filter(Boolean));
+      }
+    } catch (err) {
+      console.log("Failed to load timetable filters:", err);
+    }
+  };
+
+  const loadSections = async (sess, sem) => {
+    try {
+      const params = [];
+      if (sess) params.push(`sessionName=${encodeURIComponent(sess)}`);
+      if (sem) params.push(`semester=${encodeURIComponent(sem)}`);
+      const url = `/api/admin/sections${params.length ? "?" + params.join("&") : ""}`;
+      const res = await fetchApi(url);
+      if (Array.isArray(res)) {
+        setSectionsList(res);
+      }
+    } catch (err) {
+      console.log("Failed to load sections:", err);
+    }
+  };
+
+  const handleViewTimetable = async () => {
+    try {
+      const params = [];
+      if (activeTab === "teacher") {
+        if (!selectedTeacher) {
+          Alert.alert("Select Teacher", "Please select a teacher first.");
+          return;
+        }
+        const match = teachersData.find(t => t.Name === selectedTeacher);
+        if (match?.Tid) params.push(`teacherId=${match.Tid}`);
+      } else {
+        if (!selectedSection) {
+          Alert.alert("Select Section", "Please select a section first.");
+          return;
+        }
+        params.push(`sectionName=${encodeURIComponent(selectedSection)}`);
+        if (selectedSession) params.push(`sessionName=${encodeURIComponent(selectedSession)}`);
+      }
+
+      setLoadingTimetable(true);
+      setHasSearched(true);
+      const res = await fetchApi(`/api/admin/timetable?${params.join("&")}`);
+      setTimetableSlots(Array.isArray(res) ? res : []);
+    } catch (err) {
+      Alert.alert("Error", err.message || "Failed to load timetable.");
+    } finally {
+      setLoadingTimetable(false);
+    }
+  };
+
+  // Group slots by Day
+  const groupedByDay = timetableSlots.reduce((acc, slot) => {
+    const day = slot.Day || "Other";
+    if (!acc[day]) acc[day] = [];
+    acc[day].push(slot);
+    return acc;
+  }, {});
 
   return (
     <SafeAreaView style={styles.container}>
@@ -150,7 +248,7 @@ const AdminScreen2_ViewTimetable = ({ navigation }) => {
               {/* Bell Icon */}
               <TouchableOpacity
                 style={{ padding: 8, backgroundColor: "rgba(255,255,255,0.2)", borderRadius: 20 }}
-                onPress={() => navigation.navigate("AdminScreen4_DeleteData")}
+                onPress={() => navigation.navigate("AdminNotificationScreen")}
               >
                 <MCIcon name="bell-outline" size={24} color={WHITE} />
               </TouchableOpacity>
@@ -231,10 +329,9 @@ const AdminScreen2_ViewTimetable = ({ navigation }) => {
                   <DropdownPicker
                     label="Select Teacher"
                     placeholder="Choose a teacher"
-                    options={TEACHERS}
+                    options={teachersData.map(t => t.Name)}
                     value={selectedTeacher}
                     onChange={setSelectedTeacher}
-
                   />
                 </>
               )}
@@ -245,9 +342,12 @@ const AdminScreen2_ViewTimetable = ({ navigation }) => {
                   <DropdownPicker
                     label="Select Session"
                     placeholder="Choose a session"
-                    options={SESSIONS}
+                    options={sessionsList}
                     value={selectedSession}
-                    onChange={setSelectedSession}
+                    onChange={(val) => {
+                      setSelectedSession(val);
+                      setSelectedSection(null);
+                    }}
                   />
                   <DropdownPicker
                     label="Select Semester"
@@ -262,7 +362,7 @@ const AdminScreen2_ViewTimetable = ({ navigation }) => {
                   <DropdownPicker
                     label="Select Section"
                     placeholder={sectionEnabled ? "Choose a section" : "Select semester first"}
-                    options={SECTIONS}
+                    options={sectionsList}
                     value={selectedSection}
                     onChange={setSelectedSection}
                     disabled={!sectionEnabled}
@@ -271,12 +371,55 @@ const AdminScreen2_ViewTimetable = ({ navigation }) => {
               )}
 
               {/* ── View Timetable Button ── */}
-              <TouchableOpacity style={styles.viewButton}>
+              <TouchableOpacity style={styles.viewButton} onPress={handleViewTimetable}>
                 <MCIcon name="eye-outline" size={18} color={WHITE} style={{ marginRight: 8 }} />
                 <Text style={styles.viewButtonText}>View Timetable</Text>
               </TouchableOpacity>
 
             </View>
+
+            {/* ── TIMETABLE RESULTS ── */}
+            {loadingTimetable && (
+              <View style={{ paddingVertical: 24, alignItems: "center" }}>
+                <ActivityIndicator size="large" color={GREEN_MID} />
+                <Text style={{ marginTop: 8, color: GRAY_TEXT }}>Loading timetable...</Text>
+              </View>
+            )}
+
+            {!loadingTimetable && hasSearched && timetableSlots.length === 0 && (
+              <View style={styles.emptyBox}>
+                <MCIcon name="calendar-remove-outline" size={32} color={GRAY_TEXT} />
+                <Text style={styles.emptyText}>No timetable slots found for the selected filter.</Text>
+              </View>
+            )}
+
+            {!loadingTimetable && Object.keys(groupedByDay).length > 0 && (
+              <View style={{ marginTop: 18 }}>
+                {Object.entries(groupedByDay).map(([day, slots]) => (
+                  <View key={day} style={styles.dayGroup}>
+                    <View style={styles.dayHeader}>
+                      <MCIcon name="calendar-today" size={16} color={WHITE} style={{ marginRight: 6 }} />
+                      <Text style={styles.dayHeaderText}>{day}</Text>
+                    </View>
+                    {slots.map((slot, idx) => (
+                      <View key={slot.Id || idx} style={styles.slotCard}>
+                        <View style={styles.slotTopRow}>
+                          <Text style={styles.slotTime}>{slot.Time}</Text>
+                          <View style={styles.venueBadge}>
+                            <Text style={styles.venueText}>{slot.Venue || "N/A"}</Text>
+                          </View>
+                        </View>
+                        <Text style={styles.slotCourse}>{slot.Course}</Text>
+                        <Text style={styles.slotMeta}>
+                          {activeTab === "teacher" ? `Section: ${slot.Section}` : `Teacher: ${slot.Teacher}`}
+                          {slot.SessionName && slot.SessionName !== "N/A" ? `  •  ${slot.SessionName}` : ""}
+                        </Text>
+                      </View>
+                    ))}
+                  </View>
+                ))}
+              </View>
+            )}
 
           </View>
         </View>
@@ -505,5 +648,79 @@ const styles = StyleSheet.create({
     color: WHITE,
     fontSize: 15,
     fontWeight: "700",
+  },
+
+  // ── Timetable Results ──
+  emptyBox: {
+    marginTop: 18,
+    padding: 20,
+    backgroundColor: "#f9fafb",
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: "#e5e7eb",
+    alignItems: "center",
+  },
+  emptyText: {
+    marginTop: 8,
+    color: GRAY_TEXT,
+    fontSize: 14,
+    textAlign: "center",
+  },
+  dayGroup: {
+    marginBottom: 16,
+  },
+  dayHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    backgroundColor: GREEN_MID,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 8,
+    marginBottom: 8,
+  },
+  dayHeaderText: {
+    color: WHITE,
+    fontSize: 14,
+    fontWeight: "700",
+  },
+  slotCard: {
+    backgroundColor: "#f0fdf4",
+    borderWidth: 1,
+    borderColor: "#bbf7d0",
+    borderRadius: 10,
+    padding: 12,
+    marginBottom: 8,
+  },
+  slotTopRow: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+    marginBottom: 4,
+  },
+  slotTime: {
+    fontSize: 13,
+    fontWeight: "700",
+    color: GREEN_DARK,
+  },
+  venueBadge: {
+    backgroundColor: "#dcfce7",
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 6,
+  },
+  venueText: {
+    fontSize: 12,
+    fontWeight: "600",
+    color: GREEN_DARK,
+  },
+  slotCourse: {
+    fontSize: 15,
+    fontWeight: "700",
+    color: BLACK_TEXT,
+    marginBottom: 2,
+  },
+  slotMeta: {
+    fontSize: 13,
+    color: GRAY_TEXT,
   },
 });

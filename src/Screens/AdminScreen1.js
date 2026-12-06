@@ -90,6 +90,9 @@ const AdminScreen1_Dashboard = ({ navigation }) => {
   const [notifOpen, setNotifOpen] = useState(false);
   const [notifications, setNotifications] = useState([]);
 
+  // Seating Plan Short-Attendance Report State
+  const [seatingResult, setSeatingResult] = useState(null);
+
   // Propose Slot Modal States
   const [proposeModalOpen, setProposeModalOpen] = useState(false);
   const [selectedReschedule, setSelectedReschedule] = useState(null);
@@ -290,9 +293,14 @@ const AdminScreen1_Dashboard = ({ navigation }) => {
       });
 
       console.log('[Upload] Success response:', res);
-      Alert.alert("✅ Success", res.message || "Data imported successfully");
       setFileName(null);
       setFileUri(null);
+      if (selectedType === 'seatingplan' && res && Array.isArray(res.rooms)) {
+        setSeatingResult(res);
+        navigation.navigate('AdminSeatingPlanScreen', { seatingResult: res });
+      } else {
+        Alert.alert("✅ Success", res.message || "Data imported successfully");
+      }
     } catch (error) {
       console.error("[Upload] Failed:", error);
       Alert.alert(
@@ -341,10 +349,7 @@ const AdminScreen1_Dashboard = ({ navigation }) => {
               {/* Notification Bell Icon */}
               <TouchableOpacity
                 style={{ padding: 8, backgroundColor: "rgba(255,255,255,0.2)", borderRadius: 20, position: 'relative' }}
-                onPress={() => {
-                  setNotifOpen(!notifOpen);
-                  if (!notifOpen) loadNotifications();
-                }}
+                onPress={() => navigation.navigate("AdminNotificationScreen")}
               >
                 <MCIcon name="bell-outline" size={24} color={WHITE} />
                 {notifications.length > 0 && (
@@ -570,6 +575,20 @@ const AdminScreen1_Dashboard = ({ navigation }) => {
               )}
               <Text style={styles.importButtonText}>{importing ? "Importing..." : importLabel}</Text>
             </TouchableOpacity>
+
+            {/* ── Reopen Seating Plan Report Button (if uploaded) ── */}
+            {seatingResult && (
+              <TouchableOpacity
+                style={[styles.calendarManageBtn, { borderColor: '#dc2626', backgroundColor: '#fef2f2' }]}
+                onPress={() => navigation.navigate('AdminSeatingPlanScreen', { seatingResult })}
+                activeOpacity={0.85}
+              >
+                <MCIcon name="chair-school" size={18} color="#dc2626" style={{ marginRight: 8 }} />
+                <Text style={[styles.calendarManageBtnText, { color: '#dc2626' }]}>
+                  View Sitting Plan Report ({seatingResult.shortCount} Short Attendance)
+                </Text>
+              </TouchableOpacity>
+            )}
 
             {/* ── Holiday & Day Override Manager Button ── */}
             <TouchableOpacity
